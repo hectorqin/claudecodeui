@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { readFile } from 'node:fs/promises';
+import { readFile, rm } from 'node:fs/promises';
 import { PassThrough } from 'node:stream';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -8,8 +8,14 @@ import { fileURLToPath } from 'node:url';
 import type { ChildProcess } from 'node:child_process';
 
 import { AcpJsonRpcClient } from '@/modules/providers/acp/acp-json-rpc.client.js';
-import { normalizeAcpUpdate } from '@/modules/providers/acp/acp-runtime.js';
+import {
+  acpTranscript,
+  createAcpRuntime,
+  normalizeAcpUpdate,
+  type AcpProviderPreset,
+} from '@/modules/providers/acp/acp-runtime.js';
 import { antigravityPreset } from '@/modules/providers/list/antigravity/antigravity-preset.js';
+import type { NormalizedMessage, ProviderRuntimeContext, ProviderRuntimeWriter } from '@/shared/types.js';
 
 const FIXTURE = fileURLToPath(new URL('./fixtures/antigravity-acp.ndjson', import.meta.url));
 
@@ -22,6 +28,62 @@ function fakeChild() {
   });
   return child;
 }
+
+type RpcFrame = {
+  id?: string | number;
+  method?: string;
+  params?: unknown;
+  result?: unknown;
+};
+
+function scriptedChild(onFrame: (frame: RpcFrame, control: {
+  send(frame: RpcFrame): void;
+  exit(code: number | null, signal?: NodeJS.Signals | null): void;
+}) => void) {
+  const child = fakeChild();
+  let killed = false;
+  const send = (frame: RpcFrame) => (child.stdout as PassThrough).write(`${JSON.stringify({ jsonrpc: '2.0', ...frame })}\n`);
+  const exit = (code: number | null, signal: NodeJS.Signals | null = null) => {
+    if (killed) return;
+    killed = true;
+    child.emit('exit', code, signal);
+  };
+  Object.defineProperty(child, 'killed', { get: () => killed });
+  Object.assign(child, { kill: () => { exit(0); return true; } });
+  let input = '';
+  child.stdin!.on('data', (chunk) => {
+    input += String(chunk);
+    while (input.includes('\n')) {
+      const newline = input.indexOf('\n');
+      const line = input.slice(0, newline);
+      input = input.slice(newline + 1);
+      if (line) onFrame(JSON.parse(line) as RpcFrame, { send, exit });
+    }
+  });
+  return { child, send, exit };
+}
+
+const runtimeContext = {
+  resolveProviderSessionId: () => null,
+  resolveResumeModel: async () => undefined,
+  getProviderModels: async () => ({ OPTIONS: [], DEFAULT: 'default' }),
+  normalizeMessage: () => [],
+  isProviderInstalled: async () => true,
+} satisfies ProviderRuntimeContext;
+
+function collectingWriter() {
+  const messages: NormalizedMessage[] = [];
+  const writer: ProviderRuntimeWriter = { send: (message) => messages.push(message as NormalizedMessage) };
+  return { messages, writer };
+}
+
+const waitFor = async (condition: () => boolean): Promise<void> => {
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    if (condition()) return;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  throw new Error('Timed out waiting for ACP test condition');
+};
 
 test('ACP JSON-RPC client correlates responses and exposes agent requests', async () => {
   const child = fakeChild();
@@ -56,21 +118,129 @@ test('recorded Antigravity ACP frames normalize into CloudCLI events', async () 
   assert.deepEqual(updates[4]?.tokenBudget, {
     used: 4096,
     total: 1048576,
-    inputTokens: 4096,
-    outputTokens: 0,
-    breakdown: { input: 4096, output: 0 },
   });
 });
 
 test('Antigravity permission modes map to ACP modes without a yolo mode', () => {
-  assert.deepEqual(antigravityPreset.mapPermissionMode('default'), { modeId: 'default', autoApprove: false });
-  assert.deepEqual(antigravityPreset.mapPermissionMode('acceptEdits'), { modeId: 'accept-edits', autoApprove: false });
-  assert.deepEqual(antigravityPreset.mapPermissionMode('plan'), { modeId: 'plan', autoApprove: false });
-  assert.deepEqual(antigravityPreset.mapPermissionMode('bypassPermissions'), { modeId: 'default', autoApprove: true });
+  assert.deepEqual(antigravityPreset.mapPermissionMode?.('default'), { modeId: 'default', autoApprove: false });
+  assert.deepEqual(antigravityPreset.mapPermissionMode?.('acceptEdits'), { modeId: 'accept-edits', autoApprove: false });
+  assert.deepEqual(antigravityPreset.mapPermissionMode?.('plan'), { modeId: 'plan', autoApprove: false });
+  assert.deepEqual(antigravityPreset.mapPermissionMode?.('bypassPermissions'), { modeId: 'default', autoApprove: true });
   assert.deepEqual(antigravityPreset.mapConfigOptions?.('gemini-4-hydrogen-xhigh', undefined), {
     model: 'gemini-4-hydrogen', effort: 'xhigh',
   });
   assert.deepEqual(antigravityPreset.mapConfigOptions?.('gemini-4-hydrogen-high', 'low'), {
     model: 'gemini-4-hydrogen', effort: 'low',
   });
+});
+
+test('generic ACP runtime skips optional mode and config methods when the agent advertises neither', async () => {
+  const methods: string[] = [];
+  const sessionId = `minimal-${Date.now()}`;
+  const scripted = scriptedChild((frame, { send }) => {
+    if (!frame.method) return;
+    methods.push(frame.method);
+    if (frame.method === 'initialize') send({ id: frame.id, result: { protocolVersion: 1 } });
+    if (frame.method === 'session/new') send({ id: frame.id, result: { sessionId } });
+    if (frame.method === 'session/prompt') send({ id: frame.id, result: { stopReason: 'end_turn' } });
+  });
+  const preset: AcpProviderPreset = {
+    provider: 'antigravity', command: () => 'fake-acp', args: [],
+    spawnProcess: () => scripted.child,
+  };
+  const { messages, writer } = collectingWriter();
+  try {
+    await createAcpRuntime(preset).run('hello', { sessionId: 'app-minimal', cwd: process.cwd() }, writer, runtimeContext);
+    assert.deepEqual(methods, ['initialize', 'session/new', 'session/prompt']);
+    assert.equal(messages.find((message) => message.kind === 'complete')?.exitCode, 0);
+  } finally {
+    await rm(acpTranscript.path(sessionId), { force: true });
+  }
+});
+
+test('ACP process exit interrupts post-settle continuation and completes with failure', async () => {
+  const sessionId = `exit-${Date.now()}`;
+  const scripted = scriptedChild((frame, { send, exit }) => {
+    if (frame.method === 'initialize') send({ id: frame.id, result: { protocolVersion: 1 } });
+    if (frame.method === 'session/new') send({ id: frame.id, result: { sessionId } });
+    if (frame.method === 'session/prompt') {
+      send({ method: 'session/update', params: { sessionId, update: {
+        sessionUpdate: 'tool_call', toolCallId: 'background-1', title: 'Background command', status: 'in_progress',
+      } } });
+      send({ id: frame.id, result: { stopReason: 'end_turn', usage: { inputTokens: 10, outputTokens: 2 } } });
+      setImmediate(() => exit(17));
+    }
+  });
+  const preset: AcpProviderPreset = {
+    provider: 'antigravity', command: () => 'fake-acp', args: [],
+    spawnProcess: () => scripted.child,
+  };
+  const { messages, writer } = collectingWriter();
+  try {
+    await assert.rejects(
+      createAcpRuntime(preset).run('wait', { sessionId: 'app-exit', cwd: process.cwd() }, writer, runtimeContext),
+      /ACP process exited \(17\)/,
+    );
+    assert.equal(messages.find((message) => message.kind === 'complete')?.exitCode, 1);
+  } finally {
+    await rm(acpTranscript.path(sessionId), { force: true });
+  }
+});
+
+test('concurrent ACP sessions isolate permission requests that reuse the same RPC id', async () => {
+  const createPermissionAgent = (sessionId: string, selections: string[]) => {
+    let promptId: string | number | undefined;
+    return scriptedChild((frame, { send }) => {
+      if (frame.method === 'initialize') send({ id: frame.id, result: { protocolVersion: 1 } });
+      if (frame.method === 'session/new') send({ id: frame.id, result: { sessionId } });
+      if (frame.method === 'session/prompt') {
+        promptId = frame.id;
+        send({ id: 8, method: 'session/request_permission', params: {
+          sessionId,
+          toolCall: { toolCallId: 'tool-1', title: 'Run command' },
+          options: [
+            { optionId: 'allow', kind: 'allow_once' },
+            { optionId: 'deny', kind: 'reject_once' },
+          ],
+        } });
+      }
+      if (frame.id === 8 && frame.result) {
+        const result = frame.result as { outcome?: { optionId?: string } };
+        selections.push(result.outcome?.optionId ?? 'cancelled');
+        send({ id: promptId, result: { stopReason: 'end_turn' } });
+      }
+    });
+  };
+
+  const selectedOne: string[] = [];
+  const selectedTwo: string[] = [];
+  const firstAgent = createPermissionAgent('permission-one', selectedOne);
+  const secondAgent = createPermissionAgent('permission-two', selectedTwo);
+  const firstRuntime = createAcpRuntime({
+    provider: 'antigravity', command: () => 'fake-one', args: [], spawnProcess: () => firstAgent.child,
+  });
+  const secondRuntime = createAcpRuntime({
+    provider: 'antigravity', command: () => 'fake-two', args: [], spawnProcess: () => secondAgent.child,
+  });
+  const first = collectingWriter();
+  const second = collectingWriter();
+  const firstRun = firstRuntime.run('one', { sessionId: 'app-one', cwd: process.cwd() }, first.writer, runtimeContext);
+  const secondRun = secondRuntime.run('two', { sessionId: 'app-two', cwd: process.cwd() }, second.writer, runtimeContext);
+  try {
+    await waitFor(() => first.messages.some((message) => message.kind === 'permission_request')
+      && second.messages.some((message) => message.kind === 'permission_request'));
+    const firstRequestId = first.messages.find((message) => message.kind === 'permission_request')!.requestId!;
+    const secondRequestId = second.messages.find((message) => message.kind === 'permission_request')!.requestId!;
+    assert.notEqual(firstRequestId, secondRequestId);
+    firstRuntime.permissions!.resolve(firstRequestId, { allow: true });
+    secondRuntime.permissions!.resolve(secondRequestId, { allow: false });
+    await Promise.all([firstRun, secondRun]);
+    assert.deepEqual(selectedOne, ['allow']);
+    assert.deepEqual(selectedTwo, ['deny']);
+  } finally {
+    await Promise.all([
+      rm(acpTranscript.path('permission-one'), { force: true }),
+      rm(acpTranscript.path('permission-two'), { force: true }),
+    ]);
+  }
 });

@@ -605,15 +605,17 @@ export function createAgentRouter(dependencies: AgentRouterDependencies): expres
     }
 
     /**
-     * The run's token usage, from the last context-window report the
-     * runtime streamed (`status` / `token_budget`, which the Claude and Codex
-     * runtimes emit per assistant message); zeros for a runtime that
-     * reports none.
+     * The run's token usage, from the last billing-bearing token report. A
+     * context-only token_budget (ACP usage_update) must not replace per-turn
+     * input/output usage reported by session/prompt.
      */
     getTotalTokens() {
       let budget = null;
       for (const msg of this.messages) {
-        if (msg && msg.kind === 'status' && msg.text === 'token_budget' && msg.tokenBudget) {
+        if (
+          msg && msg.kind === 'status' && msg.text === 'token_budget' && msg.tokenBudget
+          && (msg.tokenBudget.inputTokens != null || msg.tokenBudget.outputTokens != null)
+        ) {
           budget = msg.tokenBudget;
         }
       }

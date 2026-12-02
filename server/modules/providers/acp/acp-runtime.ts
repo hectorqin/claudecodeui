@@ -2,6 +2,8 @@
  * Portions inspired by T3 Code's ACP provider (MIT).
  * Copyright (c) 2025 Ping Labs, Inc.
  */
+import type { ChildProcess } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { appendFile, mkdir, readFile, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -27,12 +29,18 @@ export type AcpProviderPreset = {
   args: string[];
   minimumVersion?: string;
   assertAvailable?(): Promise<void>;
-  mapPermissionMode(mode: unknown): { modeId: string; autoApprove: boolean };
+  mapPermissionMode?(mode: unknown): { modeId: string; autoApprove: boolean };
   mapConfigOptions?(model: unknown, effort: unknown): { model?: string; effort?: string };
+  spawnProcess?(command: string, args: string[], options: {
+    cwd: string;
+    env: NodeJS.ProcessEnv;
+    stdio: ['pipe', 'pipe', 'pipe'];
+  }): ChildProcess;
   updateModels?(values: Array<{ value: string; label: string }>, selected?: string): void;
 };
 
 type Approval = {
+  runId: string;
   requestId: string;
   sessionId: string;
   toolName: string;
@@ -104,11 +112,12 @@ export function normalizeAcpUpdate(
     }
     case 'usage_update': {
       const usage = record(update.usage);
-      const used = Number(update.used ?? usage.used ?? usage.inputTokens ?? 0);
+      const used = Number(update.used ?? usage.used ?? 0);
       const total = Number(update.size ?? usage.size ?? usage.contextWindow ?? 0);
       return [createNormalizedMessage({
         kind: 'status', text: 'token_budget',
-        tokenBudget: { used, total, inputTokens: used, outputTokens: 0, breakdown: { input: used, output: 0 } },
+        // ACP usage_update is a context-window snapshot, not billable turn usage.
+        tokenBudget: { used, total },
         sessionId, provider,
       })];
     }
@@ -159,10 +168,11 @@ export function createAcpRuntime(preset: AcpProviderPreset): IProviderRuntime {
       await preset.assertAvailable?.();
       const cwd = String(options.cwd ?? options.projectPath ?? process.cwd());
       const appSessionId = String(options.sessionId ?? '');
+      const runId = randomUUID();
       const resumeSessionId = options.providerSessionId
         ? String(options.providerSessionId)
         : context.resolveProviderSessionId(options.sessionId as string | undefined) ?? '';
-      const child = spawn(preset.command(), preset.args, {
+      const child = (preset.spawnProcess ?? spawn)(preset.command(), preset.args, {
         cwd,
         env: process.env,
         stdio: ['pipe', 'pipe', 'pipe'],
@@ -171,6 +181,8 @@ export function createAcpRuntime(preset: AcpProviderPreset): IProviderRuntime {
       child.stderr?.on('data', () => undefined);
       const client = new AcpJsonRpcClient(child);
       let aborted = false;
+      let failed = false;
+      let processExitError: Error | null = null;
       const active: ActiveRun = {
         client,
         providerSessionId: null,
@@ -188,6 +200,12 @@ export function createAcpRuntime(preset: AcpProviderPreset): IProviderRuntime {
       let continuationReplyEnded = false;
       let settleWake: (() => void) | null = null;
 
+      client.on('exit', (code: number | null, signal: NodeJS.Signals | null) => {
+        if (aborted) return;
+        processExitError = new Error(`ACP process exited (${code ?? signal ?? 'unknown'})`);
+        settleWake?.();
+      });
+
       const send = async (message: NormalizedMessage) => {
         writer.send(message);
         if (active.providerSessionId) await appendTranscript(active.providerSessionId, message);
@@ -198,7 +216,7 @@ export function createAcpRuntime(preset: AcpProviderPreset): IProviderRuntime {
         const optionsList = Array.isArray(params.options) ? params.options.map(record) : [];
         const allow = optionsList.find((entry) => entry.kind === 'allow_once' || entry.optionId === 'allow');
         const deny = optionsList.find((entry) => entry.kind === 'reject_once' || entry.optionId === 'deny');
-        const mode = preset.mapPermissionMode(options.permissionMode);
+        const mode = preset.mapPermissionMode?.(options.permissionMode) ?? { modeId: 'default', autoApprove: false };
         const select = (allowed: boolean) => {
           const selected = allowed ? allow : deny;
           client.respond(message.id!, selected?.optionId
@@ -209,9 +227,10 @@ export function createAcpRuntime(preset: AcpProviderPreset): IProviderRuntime {
           select(true);
           return;
         }
-        const requestId = String(params.requestId ?? message.id);
+        const requestId = `${provider}:${appSessionId || sessionId}:${String(params.requestId ?? message.id)}:${randomUUID()}`;
         const toolCall = record(params.toolCall);
         const approval: Approval = {
+          runId,
           requestId,
           sessionId: appSessionId || sessionId,
           toolName: String(toolCall.title ?? toolCall.kind ?? params.toolName ?? 'ACP tool'),
@@ -303,14 +322,18 @@ export function createAcpRuntime(preset: AcpProviderPreset): IProviderRuntime {
           kind: 'text', role: 'user', content: command, sessionId, provider,
         }));
 
-        const mapped = preset.mapPermissionMode(options.permissionMode);
-        await client.call('session/set_mode', { sessionId, modeId: mapped.modeId }, 30_000);
+        const mapped = preset.mapPermissionMode?.(options.permissionMode);
+        const availableModeIds = new Set(setup.modes?.availableModes?.flatMap((mode) => mode.id ? [mode.id] : []) ?? []);
+        if (mapped && availableModeIds.has(mapped.modeId)) {
+          await client.call('session/set_mode', { sessionId, modeId: mapped.modeId }, 30_000);
+        }
         const config = preset.mapConfigOptions?.(options.model, options.effort) ?? {
           model: options.model === 'default' ? undefined : options.model as string | undefined,
           effort: options.effort === 'default' ? undefined : options.effort as string | undefined,
         };
-        await setConfigOption(client, sessionId, 'model', config.model);
-        await setConfigOption(client, sessionId, 'thought_level', config.effort);
+        const availableConfigIds = new Set(setup.configOptions?.flatMap((option) => option.id ? [option.id] : []) ?? []);
+        await setConfigOption(client, sessionId, availableConfigIds, 'model', config.model);
+        await setConfigOption(client, sessionId, availableConfigIds, 'thought_level', config.effort);
         const result = record(await client.call('session/prompt', {
           sessionId, prompt: [{ type: 'text', text: command }],
         }, 30 * 60 * 1000));
@@ -336,11 +359,13 @@ export function createAcpRuntime(preset: AcpProviderPreset): IProviderRuntime {
           await waitForPostSettleContinuation(
             () => pendingTools.size === 0 && continuationReplyEnded,
             (wake) => { settleWake = wake; },
+            () => processExitError,
           );
         }
         streamStarted = true;
         writer.send(createNormalizedMessage({ kind: 'stream_end', sessionId: appSessionId || sessionId, provider }));
       } catch (error) {
+        failed = true;
         if (!aborted) {
           await send(createNormalizedMessage({
             kind: 'error', content: errorMessage(error), sessionId: appSessionId || sessionId, provider,
@@ -352,12 +377,12 @@ export function createAcpRuntime(preset: AcpProviderPreset): IProviderRuntime {
         activeRuns.delete(appSessionId);
         if (sessionId) activeRuns.delete(sessionId);
         for (const [id, approval] of pendingApprovals) {
-          if (approval.sessionId === appSessionId || approval.sessionId === sessionId) pendingApprovals.delete(id);
+          if (approval.runId === runId) pendingApprovals.delete(id);
         }
         client.close();
         if (!child.killed) child.kill();
         if (!aborted) writer.send(createCompleteMessage({
-          provider, sessionId: appSessionId || sessionId, exitCode: 0,
+          provider, sessionId: appSessionId || sessionId, exitCode: failed ? 1 : 0,
         }));
         if (!streamStarted) writer.send(createNormalizedMessage({
           kind: 'stream_end', sessionId: appSessionId || sessionId, provider,
@@ -374,8 +399,14 @@ export function createAcpRuntime(preset: AcpProviderPreset): IProviderRuntime {
   return runtime;
 }
 
-async function setConfigOption(client: AcpJsonRpcClient, sessionId: string, configId: string, value: unknown): Promise<void> {
-  if (typeof value !== 'string' || !value.trim()) return;
+async function setConfigOption(
+  client: AcpJsonRpcClient,
+  sessionId: string,
+  availableConfigIds: ReadonlySet<string>,
+  configId: string,
+  value: unknown,
+): Promise<void> {
+  if (!availableConfigIds.has(configId) || typeof value !== 'string' || !value.trim()) return;
   await client.call('session/set_config_option', { sessionId, configId, value }, 30_000);
 }
 
@@ -397,14 +428,22 @@ async function appendTranscript(sessionId: string, message: NormalizedMessage): 
   await appendFile(filePath, `${JSON.stringify(message)}\n`, 'utf8');
 }
 
-async function waitForPostSettleContinuation(done: () => boolean, register: (wake: () => void) => void): Promise<void> {
+async function waitForPostSettleContinuation(
+  done: () => boolean,
+  register: (wake: () => void) => void,
+  getError: () => Error | null,
+): Promise<void> {
   const deadline = Date.now() + POST_SETTLE_TIMEOUT_MS;
   while (!done() && Date.now() < deadline) {
+    const beforeWaitError = getError();
+    if (beforeWaitError) throw beforeWaitError;
     await new Promise<void>((resolve) => {
       const timer = setTimeout(resolve, Math.min(30_000, deadline - Date.now()));
       timer.unref?.();
       register(() => { clearTimeout(timer); resolve(); });
     });
+    const afterWaitError = getError();
+    if (afterWaitError) throw afterWaitError;
   }
 }
 
