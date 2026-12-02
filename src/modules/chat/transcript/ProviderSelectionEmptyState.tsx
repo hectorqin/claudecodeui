@@ -329,6 +329,7 @@ export default function ProviderSelectionEmptyState({
                   model: providerModels.opencode,
                   defaultValue: "Ready with OpenCode {{model}}",
                 }),
+                antigravity: `Ready with Antigravity ${providerModels.antigravity}`,
               }[provider]
             }
           </p>
