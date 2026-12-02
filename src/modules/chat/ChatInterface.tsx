@@ -495,6 +495,7 @@ function ChatInterface({
 
   useEscapeToAbortSession({
     canAbortSession,
+    isActive,
     onAbortSession: handleAbortSession,
     composerRef: textareaRef,
   });
