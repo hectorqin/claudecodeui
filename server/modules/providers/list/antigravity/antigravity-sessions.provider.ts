@@ -1,0 +1,66 @@
+import { readFile } from 'node:fs/promises';
+
+import { acpTranscript, normalizeAcpUpdate } from '@/modules/providers/acp/acp-runtime.js';
+import type { IProviderSessions } from '@/shared/interfaces.js';
+import type { FetchHistoryOptions, FetchHistoryResult, NormalizedMessage } from '@/shared/types.js';
+import { createNormalizedMessage, sliceTailPage } from '@/shared/utils.js';
+
+function collapseStreamMessages(messages: NormalizedMessage[], sessionId: string): NormalizedMessage[] {
+  const collapsed: NormalizedMessage[] = [];
+  let text = '';
+  let timestamp: string | undefined;
+  const flush = () => {
+    if (!text) return;
+    collapsed.push(createNormalizedMessage({
+      kind: 'text', role: 'assistant', content: text, timestamp,
+      sessionId, provider: 'antigravity',
+    }));
+    text = '';
+    timestamp = undefined;
+  };
+  for (const message of messages) {
+    if (message.kind === 'stream_delta') {
+      timestamp ??= message.timestamp;
+      text += message.content ?? '';
+      continue;
+    }
+    if (message.kind === 'stream_end') {
+      flush();
+      continue;
+    }
+    flush();
+    if (!['session_created', 'status', 'complete'].includes(message.kind)) {
+      collapsed.push({ ...message, sessionId });
+    }
+  }
+  flush();
+  return collapsed;
+}
+
+export class AntigravitySessionsProvider implements IProviderSessions {
+  normalizeMessage(raw: unknown, sessionId: string | null): NormalizedMessage[] {
+    if (raw && typeof raw === 'object' && 'sessionUpdate' in raw) {
+      return normalizeAcpUpdate('antigravity', sessionId ?? '', raw as Parameters<typeof normalizeAcpUpdate>[2]);
+    }
+    return [];
+  }
+
+  async fetchHistory(sessionId: string, options: FetchHistoryOptions = {}): Promise<FetchHistoryResult> {
+    const providerSessionId = options.providerSessionId ?? sessionId;
+    let messages: NormalizedMessage[] = [];
+    try {
+      const contents = await readFile(options.transcriptPath ?? acpTranscript.path(providerSessionId), 'utf8');
+      messages = contents.split('\n').filter(Boolean).flatMap((line) => {
+        try { return [JSON.parse(line) as NormalizedMessage]; } catch { return []; }
+      });
+    } catch {
+      // agy's native conversation format is private and changes between releases.
+      // CloudCLI-owned transcripts remain the source of truth for indexed sessions.
+    }
+    messages = collapseStreamMessages(messages, sessionId);
+    const offset = Math.max(0, options.offset ?? 0);
+    const limit = options.limit === undefined ? 100 : options.limit;
+    const { page, hasMore } = sliceTailPage(messages, limit, offset);
+    return { messages: page, total: messages.length, hasMore, offset, limit };
+  }
+}
