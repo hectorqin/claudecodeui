@@ -244,6 +244,25 @@ test('Antigravity model routes expose models and persist the session selection',
   });
 });
 
+test('Antigravity token usage route returns an empty result when no transcript exists', async () => {
+  await withProviderServer(async (baseUrl, workspacePath) => {
+    sessionsDb.createAppSession(
+      'antigravity-usage-missing-transcript',
+      'antigravity',
+      workspacePath,
+    );
+    const response = await fetch(
+      `${baseUrl}/api/providers/sessions/antigravity-usage-missing-transcript/token-usage`,
+    );
+    const payload = await response.json() as { data: { used: number; inputTokens: number; outputTokens: number } };
+
+    assert.equal(response.status, 200);
+    assert.equal(payload.data.used, 0);
+    assert.equal(payload.data.inputTokens, 0);
+    assert.equal(payload.data.outputTokens, 0);
+  });
+});
+
 test('permission mode is persisted per session and seeds the project selection', async () => {
   await withProviderServer(async (baseUrl, workspacePath) => {
     sessionsDb.createAppSession('mode-session', 'codex', workspacePath);
