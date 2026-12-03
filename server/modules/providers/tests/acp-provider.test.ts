@@ -15,9 +15,11 @@ import {
   type AcpProviderPreset,
 } from '@/modules/providers/acp/acp-runtime.js';
 import { antigravityPreset } from '@/modules/providers/list/antigravity/antigravity-preset.js';
+import { AntigravitySessionsProvider } from '@/modules/providers/list/antigravity/antigravity-sessions.provider.js';
 import type { NormalizedMessage, ProviderRuntimeContext, ProviderRuntimeWriter } from '@/shared/types.js';
 
 const FIXTURE = fileURLToPath(new URL('./fixtures/antigravity-acp.ndjson', import.meta.url));
+const HISTORY_FIXTURE = fileURLToPath(new URL('./fixtures/antigravity-acp-history.jsonl', import.meta.url));
 
 function fakeChild() {
   const child = new EventEmitter() as ChildProcess;
@@ -114,11 +116,29 @@ test('recorded Antigravity ACP frames normalize into CloudCLI events', async () 
     'thinking', 'tool_use', 'tool_result', 'stream_delta', 'status', 'status',
   ]);
   assert.equal(updates[1]?.toolName, 'Run write_file?');
-  assert.equal(updates[2]?.toolResult?.isError, false);
+  assert.equal(updates[2]?.content, '{"path":"notes.txt"}');
+  assert.equal(updates[2]?.isError, false);
+  assert.deepEqual(updates[2]?.toolUseResult, { path: 'notes.txt' });
   assert.deepEqual(updates[4]?.tokenBudget, {
     used: 4096,
     total: 1048576,
   });
+});
+
+test('Antigravity history upgrades legacy tool results and preserves current tool results', async () => {
+  const result = await new AntigravitySessionsProvider().fetchHistory('app-session', {
+    transcriptPath: HISTORY_FIXTURE,
+  });
+  const toolResults = result.messages.filter((message) => message.kind === 'tool_result');
+
+  assert.deepEqual(toolResults.map((message) => ({
+    content: message.content,
+    isError: message.isError,
+    toolUseResult: message.toolUseResult,
+  })), [
+    { content: 'legacy output', isError: true, toolUseResult: { exitCode: 1 } },
+    { content: 'current output', isError: false, toolUseResult: { exitCode: 0 } },
+  ]);
 });
 
 test('Antigravity permission modes map to ACP modes without a yolo mode', () => {
