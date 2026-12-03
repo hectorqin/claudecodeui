@@ -1891,6 +1891,8 @@ export type SandboxCommandService = {
 /** One rate-limit window of a subscription (Claude's 5-hour session or weekly cap, Codex's primary/secondary window), as a percentage used. `id` is stable per provider so the UI can label it; `windowMinutes` lets it label windows it does not know. */
 export type ProviderUsageWindow = {
   id: string;
+  /** Provider-supplied name for windows the UI has no label for (Claude's per-model weekly buckets). */
+  label?: string | null;
   percent: number;
   /** ISO time the window resets; null when the provider did not say. */
   resetsAt: string | null;

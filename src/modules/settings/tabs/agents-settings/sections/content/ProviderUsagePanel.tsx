@@ -59,6 +59,7 @@ const NAMED_WINDOWS = new Set(['session', 'weekly', 'weekly_opus', 'weekly_sonne
 
 function windowLabel(t: (key: string, options?: Record<string, unknown>) => string, window: ProviderUsageWindow) {
   if (NAMED_WINDOWS.has(window.id)) return t(`agents.usage.window.${window.id}`);
+  if (window.label) return t('agents.usage.window.model', { name: window.label });
   // Codex names its windows primary/secondary; their length says what they are.
   const minutes = window.windowMinutes;
   if (minutes === 300) return t('agents.usage.window.session');
@@ -74,7 +75,7 @@ function LimitsSection({ limits }: { limits: ProviderUsageLimits }) {
 
   if (limits.status !== 'ok') {
     const message = limits.message ?? '';
-    const known = ['api_key', 'no_subscription', 'no_chatgpt', 'token_expired'].includes(message);
+    const known = ['api_key', 'no_subscription', 'no_chatgpt', 'sdk_unsupported'].includes(message);
     return (
       <p className={`text-sm ${limits.status === 'error' && !known ? 'text-red-600 dark:text-red-400' : 'text-muted-foreground'}`}>
         {known
