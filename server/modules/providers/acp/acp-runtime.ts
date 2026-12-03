@@ -99,9 +99,10 @@ export function normalizeAcpUpdate(
 
       const output = update.rawOutput ?? update.content;
       const outputContent = contentText(output) || (output === undefined ? '' : JSON.stringify(output) ?? '');
+      const updatedToolName = update.title || update.kind;
       const common = {
         toolId: update.toolCallId,
-        toolName: update.title || update.kind || 'tool',
+        ...(updatedToolName ? { toolName: updatedToolName } : {}),
         toolInput: update.rawInput,
         status: update.status,
         sessionId,
