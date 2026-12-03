@@ -242,8 +242,14 @@ function emptyAcpTokenUsage(): TokenUsageResult {
   };
 }
 
+type AcpTokenUsageScan = {
+  usage: TokenUsageResult | null;
+  hasContextBudget: boolean;
+  hasBillableBudget: boolean;
+};
+
 /** Combines ACP's latest context snapshot with its latest billable turn. */
-function findAcpTokenUsage(fileContent: string): TokenUsageResult | null {
+function scanAcpTokenUsage(fileContent: string): AcpTokenUsageScan {
   let contextBudget: AnyRecord | null = null;
   let billableBudget: AnyRecord | null = null;
 
@@ -265,7 +271,9 @@ function findAcpTokenUsage(fileContent: string): TokenUsageResult | null {
     }
   }
 
-  if (!contextBudget && !billableBudget) return null;
+  if (!contextBudget && !billableBudget) {
+    return { usage: null, hasContextBudget: false, hasBillableBudget: false };
+  }
 
   const inputTokens = readUsageNumber(billableBudget?.inputTokens);
   const outputTokens = readUsageNumber(billableBudget?.outputTokens);
@@ -284,7 +292,11 @@ function findAcpTokenUsage(fileContent: string): TokenUsageResult | null {
         ?? result.cacheReadTokens + result.cacheCreationTokens,
     );
   }
-  return result;
+  return {
+    usage: result,
+    hasContextBudget: contextBudget !== null,
+    hasBillableBudget: billableBudget !== null,
+  };
 }
 
 /**
@@ -562,9 +574,14 @@ export function createProviderTokenUsageService(
         );
         if (!dependencies.fileExists(sessionFilePath)) return emptyAcpTokenUsage();
         const tail = await dependencies.readTextFileTail(sessionFilePath, TOKEN_USAGE_TAIL_BYTES);
-        const tailUsage = findAcpTokenUsage(tail.content);
-        if (tailUsage || tail.isComplete) return tailUsage ?? emptyAcpTokenUsage();
-        return findAcpTokenUsage(await dependencies.readTextFile(sessionFilePath))
+        const tailScan = scanAcpTokenUsage(tail.content);
+        if (
+          tail.isComplete
+          || (tailScan.hasContextBudget && tailScan.hasBillableBudget)
+        ) {
+          return tailScan.usage ?? emptyAcpTokenUsage();
+        }
+        return scanAcpTokenUsage(await dependencies.readTextFile(sessionFilePath)).usage
           ?? emptyAcpTokenUsage();
       }
 
