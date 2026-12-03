@@ -1,5 +1,4 @@
 import { accessSync, constants } from 'node:fs';
-import { access } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -39,15 +38,6 @@ export const resolveAntigravityBinary = (dependencies: BinaryResolutionDependenc
   const userBinary = path.join(dependencies.homeDirectory ?? os.homedir(), '.local', 'bin', 'agy');
   return isExecutable(userBinary) ? userBinary : 'agy';
 };
-
-export async function hasAntigravityCredential(): Promise<boolean> {
-  try {
-    await access(path.join(os.homedir(), '.gemini', 'antigravity-cli', 'antigravity-oauth-token'));
-    return true;
-  } catch {
-    return false;
-  }
-}
 
 export function assertAntigravityVersion(): void {
   const probe = probeCliVersion(resolveAntigravityBinary());

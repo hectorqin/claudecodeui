@@ -143,7 +143,7 @@ export function normalizeAcpUpdate(
   }
 }
 
-function extractModels(result: AcpSessionResult, preset: AcpProviderPreset): void {
+export function extractAcpModels(result: AcpSessionResult, preset: AcpProviderPreset): void {
   const direct = result.models?.availableModels ?? [];
   const modelConfig = result.configOptions?.find((entry) => entry.id === 'model');
   const values = direct.map((entry) => ({
@@ -323,7 +323,7 @@ export function createAcpRuntime(preset: AcpProviderPreset): IProviderRuntime {
         if (!sessionId) throw new Error('ACP agent did not return a sessionId');
         active.providerSessionId = sessionId;
         writer.setSessionId?.(sessionId);
-        extractModels(setup, preset);
+        extractAcpModels(setup, preset);
         await send(createNormalizedMessage({
           kind: 'session_created', newSessionId: sessionId, sessionId, provider,
         }));
