@@ -183,6 +183,27 @@ test('Antigravity token usage is empty when its CloudCLI transcript is missing',
   }
 });
 
+test('Antigravity token usage reads only the transcript tail when it contains a budget', async () => {
+  const service = createProviderTokenUsageService({
+    getSessionById: () => createSessionRow({ provider: 'antigravity' }),
+    getHomeDirectory: () => '/home/test',
+    fileExists: () => true,
+    readTextFileTail: async () => ({
+      content: JSON.stringify({
+        kind: 'status', text: 'token_budget',
+        tokenBudget: { used: 50, total: 500, inputTokens: 40, outputTokens: 10 },
+      }),
+      isComplete: false,
+    }),
+    readTextFile: () => { throw new Error('full read must not happen when the tail has usage'); },
+  });
+
+  const usage = await service.getSessionTokenUsage('app-session');
+  assert.equal(usage.used, 50);
+  assert.equal(usage.inputTokens, 40);
+  assert.equal(usage.outputTokens, 10);
+});
+
 test('OpenCode token usage resolves its provider-native id from the session row', async () => {
   const tempDirectory = await mkdtemp(path.join(tmpdir(), 'provider-token-usage-opencode-'));
   const databasePath = path.join(tempDirectory, 'opencode.db');
