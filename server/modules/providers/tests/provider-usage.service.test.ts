@@ -4,6 +4,8 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
+import { claudeRateLimits } from '@/modules/providers/list/claude/claude-rate-limits.js';
+import { ClaudeUsageUnsupportedError, findUsageMethod, readClaudeUsageViaSdk } from '@/modules/providers/list/claude/claude-usage.provider.js';
 import {
   createProviderUsageService,
   parseClaudeUsageResponse,
@@ -38,18 +40,20 @@ async function withHome(run: (home: string) => Promise<void>) {
   }
 }
 
-test('parseClaudeUsageResponse maps the known windows and extra usage, ignoring unknown fields', () => {
+test('parseClaudeUsageResponse maps the known windows, per-model buckets and extra usage, ignoring unknown fields', () => {
   const parsed = parseClaudeUsageResponse({
     five_hour: { utilization: 23, utilization_precise: 22.6, resets_at: '2026-12-03T11:09:59.640433+00:00' },
     seven_day: { utilization: 28, resets_at: '2026-12-07T19:59:59.640461+00:00' },
     seven_day_opus: null,
     some_codename: { utilization: 99 },
+    model_scoped: [{ display_name: 'Fable', utilization: 40, resets_at: '2026-12-07T19:59:59Z' }, { utilization: 5 }],
     extra_usage: { is_enabled: true, monthly_limit: 5000, used_credits: 1234, utilization: 24.68, currency: 'USD', decimal_places: 2 },
   });
 
   assert.deepEqual(parsed.windows, [
     { id: 'session', percent: 22.6, resetsAt: '2026-12-03T11:09:59.640Z', windowMinutes: 300 },
     { id: 'weekly', percent: 28, resetsAt: '2026-12-07T19:59:59.640Z', windowMinutes: 10_080 },
+    { id: 'model:Fable', label: 'Fable', percent: 40, resetsAt: '2026-12-07T19:59:59.000Z', windowMinutes: 10_080 },
   ]);
   assert.deepEqual(parsed.extra, { enabled: true, used: 12.34, limit: 50, currency: 'USD', percent: 24.68 });
 });
@@ -67,12 +71,9 @@ test('parseCodexRateLimits reads primary/secondary windows with unix-second rese
   ]);
 });
 
-test('Claude usage reads limits with the OAuth token and counts each request once across files', async () => {
+test('Claude usage reads limits through the SDK and counts each request once across files', async () => {
   await withHome(async (home) => {
     await mkdir(path.join(home, '.claude', 'projects', 'p1', 's2', 'subagents'), { recursive: true });
-    await writeFile(path.join(home, '.claude', '.credentials.json'), JSON.stringify({
-      claudeAiOauth: { accessToken: 'tok', expiresAt: NOW + 3_600_000, subscriptionType: 'max' },
-    }));
     // A streamed reply repeats its usage on every line of the same message.
     await writeFile(path.join(home, '.claude', 'projects', 'p1', 's1.jsonl'), [
       claudeLine({ id: 'm1', timestamp: '2026-12-03T08:00:00.000Z' }),
@@ -88,22 +89,26 @@ test('Claude usage reads limits with the OAuth token and counts each request onc
       claudeLine({ id: 'm3', timestamp: '2026-12-03T09:00:00.000Z', sessionId: 's2' }),
     ].join('\n'));
 
-    const requests: Array<{ url: string; auth: string | null }> = [];
+    let reads = 0;
     const service = createProviderUsageService({
       getHomeDirectory: () => home,
       now: () => NOW,
       getAuthMethod: async () => 'credentials_file',
-      fetch: (async (url: string, init?: RequestInit) => {
-        requests.push({ url, auth: new Headers(init?.headers).get('authorization') });
-        return new Response(JSON.stringify({ five_hour: { utilization: 10, resets_at: '2026-12-03T14:00:00Z' } }));
-      }) as typeof fetch,
+      readClaudeUsage: async () => {
+        reads += 1;
+        return {
+          subscription_type: 'max',
+          rate_limits_available: true,
+          rate_limits: { five_hour: { utilization: 10, resets_at: '2026-12-03T14:00:00Z' } },
+        };
+      },
     });
 
     const usage = await service.getUsage('claude', { days: 7, tzOffsetMinutes: 0 });
     assert.equal(usage.plan, 'Max');
     assert.equal(usage.limits?.status, 'ok');
     assert.deepEqual(usage.limits?.windows.map((window) => [window.id, window.percent]), [['session', 10]]);
-    assert.deepEqual(requests, [{ url: 'https://api.anthropic.com/api/oauth/usage', auth: 'Bearer tok' }]);
+    assert.equal(reads, 1);
 
     assert.equal(usage.stats?.totals.requests, 3);
     assert.equal(usage.stats?.totals.sessions, 2);
@@ -113,31 +118,116 @@ test('Claude usage reads limits with the OAuth token and counts each request onc
 
     // Limits are cached; a second read does not call the provider again.
     await service.getUsage('claude', { days: 7 });
-    assert.equal(requests.length, 1);
+    assert.equal(reads, 1);
   });
 });
 
-test('Claude limits are unavailable for an API key and wait for the CLI to renew an expired token', async () => {
+test('Claude limits are unavailable for an API key or a login without plan limits, and missing SDK support is reported', async () => {
   await withHome(async (home) => {
-    await mkdir(path.join(home, '.claude'), { recursive: true });
-    await writeFile(path.join(home, '.claude', '.credentials.json'), JSON.stringify({
-      claudeAiOauth: { accessToken: 'tok', expiresAt: NOW - 1, refreshToken: 'r', subscriptionType: 'pro' },
-    }));
-    const fetchNever = (async () => {
-      throw new Error('should not fetch');
-    }) as typeof fetch;
+    const neverRead = async () => {
+      throw new Error('should not start Claude');
+    };
+    const apiKey = createProviderUsageService({ getHomeDirectory: () => home, now: () => NOW, getAuthMethod: async () => 'api_key', readClaudeUsage: neverRead });
+    assert.deepEqual([(await apiKey.getUsage('claude')).limits?.status, (await apiKey.getUsage('claude')).limits?.message], ['unavailable', 'api_key']);
 
-    const apiKey = createProviderUsageService({ getHomeDirectory: () => home, now: () => NOW, getAuthMethod: async () => 'api_key', fetch: fetchNever });
-    const keyUsage = await apiKey.getUsage('claude');
-    assert.equal(keyUsage.limits?.status, 'unavailable');
-    assert.equal(keyUsage.limits?.message, 'api_key');
+    const noPlan = createProviderUsageService({
+      getHomeDirectory: () => home,
+      now: () => NOW,
+      getAuthMethod: async () => 'environment',
+      readClaudeUsage: async () => ({ subscription_type: null, rate_limits_available: false, rate_limits: null }),
+    });
+    const noPlanUsage = await noPlan.getUsage('claude');
+    assert.equal(noPlanUsage.limits?.status, 'unavailable');
+    assert.equal(noPlanUsage.limits?.message, 'no_subscription');
 
-    const expired = createProviderUsageService({ getHomeDirectory: () => home, now: () => NOW, getAuthMethod: async () => 'credentials_file', fetch: fetchNever });
-    const expiredUsage = await expired.getUsage('claude');
-    assert.equal(expiredUsage.limits?.status, 'error');
-    assert.equal(expiredUsage.limits?.message, 'token_expired');
-    assert.equal(expiredUsage.plan, 'Pro');
+    const oldSdk = createProviderUsageService({
+      getHomeDirectory: () => home,
+      now: () => NOW,
+      getAuthMethod: async () => 'credentials_file',
+      readClaudeUsage: async () => {
+        throw new ClaudeUsageUnsupportedError('no method');
+      },
+    });
+    assert.equal((await oldSdk.getUsage('claude')).limits?.message, 'sdk_unsupported');
   });
+});
+
+test('windows seen in chat rate_limit_events are laid over the cached Claude limits', async () => {
+  await withHome(async (home) => {
+    claudeRateLimits.clear();
+    let now = NOW;
+    let reads = 0;
+    const service = createProviderUsageService({
+      getHomeDirectory: () => home,
+      now: () => now,
+      getAuthMethod: async () => 'credentials_file',
+      readClaudeUsage: async () => {
+        reads += 1;
+        return {
+          subscription_type: 'pro',
+          rate_limits_available: true,
+          rate_limits: {
+            five_hour: { utilization: 10, resets_at: '2026-12-03T14:00:00Z' },
+            seven_day: { utilization: 20, resets_at: '2026-12-07T20:00:00Z' },
+          },
+        };
+      },
+    });
+    await service.getUsage('claude', { days: 1 });
+
+    // Older CLIs send only the limiting window; newer ones every window. Utilization is a fraction.
+    claudeRateLimits.recordEvent({ rateLimitType: 'five_hour', utilization: 0.42, resetsAt: 1796306400 }, NOW + 1000);
+    claudeRateLimits.recordEvent({ unifiedWindows: { seven_day: { utilization: 0.25, resetsAt: 1796673600 }, overage: { utilization: 1 } } }, NOW + 2000);
+    now = NOW + 60_000;
+
+    const usage = await service.getUsage('claude', { days: 1 });
+    assert.equal(reads, 1);
+    assert.deepEqual(usage.limits?.windows.map((window) => [window.id, window.percent, window.resetsAt]), [
+      ['session', 42, new Date(1796306400 * 1000).toISOString()],
+      ['weekly', 25, new Date(1796673600 * 1000).toISOString()],
+    ]);
+    assert.equal(usage.limits?.fetchedAt, new Date(NOW + 2000).toISOString());
+    claudeRateLimits.clear();
+  });
+});
+
+test('readClaudeUsageViaSdk asks the query for usage without sending a prompt and closes it', async () => {
+  const seen: Array<Record<string, unknown>> = [];
+  let closed = false;
+  let prompted = false;
+  class FakeQuery {
+    close() {
+      closed = true;
+    }
+    async usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET(options: { skipBehaviors?: boolean }) {
+      return { options };
+    }
+  }
+  const result = await readClaudeUsageViaSdk(({ prompt, options }) => {
+    seen.push(options);
+    void (async () => {
+      for await (const _ of prompt) prompted = true;
+    })();
+    return new FakeQuery() as unknown as Record<string, unknown>;
+  });
+  assert.deepEqual(result, { options: { skipBehaviors: true } });
+  assert.equal(closed, true);
+  assert.equal(prompted, false);
+  assert.equal(seen[0]?.strictMcpConfig, true);
+  assert.deepEqual(seen[0]?.settingSources, []);
+  assert.equal(seen[0]?.persistSession, false);
+
+  // A renamed method is still found; none at all is reported as unsupported.
+  class Renamed {
+    async getUsage() {
+      return 1;
+    }
+  }
+  assert.ok(findUsageMethod(new Renamed() as unknown as Record<string, unknown>));
+  await assert.rejects(
+    readClaudeUsageViaSdk(() => ({}) as Record<string, unknown>),
+    ClaudeUsageUnsupportedError,
+  );
 });
 
 test('Codex usage counts token_count events once and reports a non-ChatGPT login as unavailable', async () => {

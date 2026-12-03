@@ -537,7 +537,7 @@
         "api_key": "Signed in with an API key, which is billed per token and has no plan limits.",
         "no_subscription": "Plan limits are only available when signed in with a subscription (claude /login).",
         "no_chatgpt": "Plan limits are only available when Codex is signed in with ChatGPT.",
-        "token_expired": "The login token has expired. It is renewed the next time the CLI runs; refresh afterwards."
+        "sdk_unsupported": "This Claude Agent SDK version cannot report plan limits."
       },
       "window": {
         "session": "Current session (5 hours)",
@@ -547,7 +547,8 @@
         "days_one": "{{count}}-day window",
         "days_other": "{{count}}-day window",
         "hours_one": "{{count}}-hour window",
-        "hours_other": "{{count}}-hour window"
+        "hours_other": "{{count}}-hour window",
+        "model": "Weekly ({{name}})"
       },
       "stat": {
         "requests": "Requests",
