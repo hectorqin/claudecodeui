@@ -534,7 +534,7 @@
         "api_key": "当前使用 API Key 登录，按 token 计费，没有套餐额度。",
         "no_subscription": "仅在使用订阅登录（claude /login）时可查看套餐额度。",
         "no_chatgpt": "仅在 Codex 使用 ChatGPT 账户登录时可查看套餐额度。",
-        "token_expired": "登录令牌已过期，CLI 下次运行时会自动续期，之后再刷新即可。"
+        "sdk_unsupported": "当前 Claude Agent SDK 版本无法读取套餐额度。"
       },
       "window": {
         "session": "当前会话（5 小时）",
@@ -544,7 +544,8 @@
         "days_one": "{{count}} 天窗口",
         "days_other": "{{count}} 天窗口",
         "hours_one": "{{count}} 小时窗口",
-        "hours_other": "{{count}} 小时窗口"
+        "hours_other": "{{count}} 小时窗口",
+        "model": "每周（{{name}}）"
       },
       "stat": {
         "requests": "请求数",
