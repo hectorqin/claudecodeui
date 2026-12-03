@@ -232,6 +232,61 @@ function emptyCodexTokenUsage(): TokenUsageResult {
   };
 }
 
+function emptyAcpTokenUsage(): TokenUsageResult {
+  return {
+    used: 0,
+    total: 0,
+    inputTokens: 0,
+    outputTokens: 0,
+    breakdown: { input: 0, output: 0 },
+  };
+}
+
+/** Combines ACP's latest context snapshot with its latest billable turn. */
+function findAcpTokenUsage(fileContent: string): TokenUsageResult {
+  let contextBudget: AnyRecord | null = null;
+  let billableBudget: AnyRecord | null = null;
+
+  for (const line of fileContent.trim().split('\n')) {
+    try {
+      const entry = JSON.parse(line) as AnyRecord;
+      const budget = entry.kind === 'status' && entry.text === 'token_budget'
+        && entry.tokenBudget && typeof entry.tokenBudget === 'object'
+        ? entry.tokenBudget as AnyRecord
+        : null;
+      if (!budget) continue;
+      if ('inputTokens' in budget || 'outputTokens' in budget) {
+        billableBudget = budget;
+      } else {
+        contextBudget = budget;
+      }
+    } catch {
+      // Ignore incomplete or malformed transcript rows.
+    }
+  }
+
+  if (!contextBudget && !billableBudget) return emptyAcpTokenUsage();
+
+  const inputTokens = readUsageNumber(billableBudget?.inputTokens);
+  const outputTokens = readUsageNumber(billableBudget?.outputTokens);
+  const result: TokenUsageResult = {
+    used: readUsageNumber(contextBudget?.used ?? billableBudget?.used),
+    total: readUsageNumber(contextBudget?.total ?? billableBudget?.total),
+    inputTokens,
+    outputTokens,
+    breakdown: { input: inputTokens, output: outputTokens },
+  };
+  if (billableBudget) {
+    result.cacheReadTokens = readUsageNumber(billableBudget.cacheReadTokens);
+    result.cacheCreationTokens = readUsageNumber(billableBudget.cacheCreationTokens);
+    result.cacheTokens = readUsageNumber(
+      billableBudget.cacheTokens
+        ?? result.cacheReadTokens + result.cacheCreationTokens,
+    );
+  }
+  return result;
+}
+
 /**
  * Latest context-window usage from a Claude transcript's already-parsed rows.
  *
@@ -495,6 +550,18 @@ export function createProviderTokenUsageService(
         // whole file is still authoritative when it happens.
         return findCodexTokenUsage(await dependencies.readTextFile(sessionFilePath))
           ?? emptyCodexTokenUsage();
+      }
+
+      if (session.provider === 'antigravity') {
+        const safeProviderSessionId = providerSessionId.replace(/[^a-zA-Z0-9._-]/g, '_');
+        const sessionFilePath = path.join(
+          dependencies.getHomeDirectory(),
+          '.cloudcli',
+          'acp-sessions',
+          `${safeProviderSessionId}.jsonl`,
+        );
+        if (!dependencies.fileExists(sessionFilePath)) return emptyAcpTokenUsage();
+        return findAcpTokenUsage(await dependencies.readTextFile(sessionFilePath));
       }
 
       let sessionFilePath = session.jsonl_path;
