@@ -284,3 +284,94 @@ test('providers without a usage source report unsupported', async () => {
   const service = createProviderUsageService();
   assert.deepEqual(await service.getUsage('cursor'), { provider: 'cursor', supported: false, plan: null, limits: null, stats: null });
 });
+
+test('parseAntigravityUsage turns remaining fractions into used windows, shortest first', async () => {
+  const { parseAntigravityUsage } = await import('@/modules/providers/services/provider-usage.service.js');
+  const single = parseAntigravityUsage({
+    groups: [{
+      name: 'Gemini Models',
+      buckets: [
+        { id: 'gemini-weekly', name: 'Weekly Limit Remaining', window: 'weekly', remaining_fraction: 0.75, reset_time: '2026-12-09T05:59:04Z' },
+        { id: 'gemini-5h', name: 'Five Hour Limit Remaining', window: '5h', remaining_fraction: 1, reset_time: '2026-12-03T13:48:18Z' },
+      ],
+    }],
+  });
+  assert.deepEqual(single, [
+    { id: 'session', percent: 0, resetsAt: '2026-12-03T13:48:18.000Z', windowMinutes: 300 },
+    { id: 'weekly', percent: 25, resetsAt: '2026-12-09T05:59:04.000Z', windowMinutes: 10_080 },
+  ]);
+
+  // Several groups keep their names, since one "weekly" would be ambiguous.
+  const several = parseAntigravityUsage({
+    groups: [
+      { name: 'Gemini', buckets: [{ id: 'g-5h', name: '5h', window: '5h', remaining_fraction: 0.5 }] },
+      { name: 'Other', buckets: [{ id: 'o-5h', name: '5h', window: '5h', remaining_fraction: 0.9 }] },
+    ],
+  });
+  assert.deepEqual(several.map((window) => [window.id, window.label, Math.round(window.percent)]), [
+    ['Gemini:g-5h', 'Gemini · 5h', 50],
+    ['Other:o-5h', 'Other · 5h', 10],
+  ]);
+});
+
+test('readAntigravityUsage runs /usage and /credits in print mode and tolerates a failed /credits', async () => {
+  const { readAntigravityUsage, parseAgyCommandOutput } = await import('@/modules/providers/list/antigravity/antigravity-usage.provider.js');
+  const commands: string[] = [];
+  const result = await readAntigravityUsage(async (command) => {
+    commands.push(command);
+    if (command === '/credits') throw new Error('offline');
+    return `log line\n${JSON.stringify({ status: 'SUCCESS', num_turns: 0, command: { name: 'usage', data: { groups: [] } } })}`;
+  });
+  assert.deepEqual(commands.sort(), ['/credits', '/usage']);
+  assert.deepEqual(result, { usage: { groups: [] }, credits: null });
+
+  assert.throws(() => parseAgyCommandOutput(JSON.stringify({ status: 'ERROR', response: 'Not signed in' }), '/usage'), /Not signed in/);
+});
+
+test('Antigravity usage reads limits, credits and per-turn tokens from CloudCLI ACP transcripts', async () => {
+  await withHome(async (home) => {
+    const dir = path.join(home, '.cloudcli', 'acp-sessions');
+    await mkdir(dir, { recursive: true });
+    const status = (id: string, budget: Record<string, number>, provider = 'antigravity') => JSON.stringify({
+      kind: 'status', text: 'token_budget', sessionId: 'agy-1', provider, id, timestamp: '2026-12-03T09:00:00.000Z', tokenBudget: budget,
+    });
+    const file = path.join(dir, 'agy-1.jsonl');
+    await writeFile(file, [
+      // A context snapshot, not a turn.
+      status('s0', { used: 10891, total: 1048576 }),
+      status('s1', { used: 313170, total: 0, inputTokens: 47757, outputTokens: 4322, cacheReadTokens: 261091, cacheCreationTokens: 0 }),
+      status('s2', { used: 10, total: 0, inputTokens: 5, outputTokens: 5 }, 'other-acp'),
+    ].join('\n'));
+    await utimes(file, new Date(NOW), new Date(NOW));
+
+    const service = createProviderUsageService({
+      getHomeDirectory: () => home,
+      now: () => NOW,
+      getAntigravityPlan: async () => 'Google AI Pro',
+      readAntigravityUsage: async () => ({
+        usage: { groups: [{ name: 'Gemini Models', buckets: [{ id: 'gemini-5h', window: '5h', remaining_fraction: 0.6 }] }] },
+        credits: { remaining_credits: 120 },
+      }),
+    });
+    const usage = await service.getUsage('antigravity', { days: 1 });
+    assert.equal(usage.supported, true);
+    assert.equal(usage.plan, 'Google AI Pro');
+    assert.equal(usage.limits?.credits, 120);
+    assert.deepEqual(usage.limits?.windows.map((window) => [window.id, Math.round(window.percent)]), [['session', 40]]);
+    assert.deepEqual(usage.stats?.totals, {
+      inputTokens: 47757, outputTokens: 4322, cacheReadTokens: 261091, cacheCreationTokens: 0, requests: 1, sessions: 1,
+    });
+
+    const failing = createProviderUsageService({
+      getHomeDirectory: () => home,
+      now: () => NOW,
+      getAntigravityPlan: async () => null,
+      readAntigravityUsage: async () => {
+        throw new Error('agy /usage failed: not signed in');
+      },
+    });
+    const failed = await failing.getUsage('antigravity', { days: 1 });
+    assert.equal(failed.limits?.status, 'error');
+    assert.match(failed.limits?.message ?? '', /not signed in/);
+  });
+});

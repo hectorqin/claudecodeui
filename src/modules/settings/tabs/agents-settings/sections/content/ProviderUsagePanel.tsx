@@ -85,7 +85,7 @@ function LimitsSection({ limits }: { limits: ProviderUsageLimits }) {
     );
   }
 
-  if (limits.windows.length === 0 && !limits.extra?.enabled) {
+  if (limits.windows.length === 0 && !limits.extra?.enabled && limits.credits == null) {
     return <p className="text-sm text-muted-foreground">{t('agents.usage.noLimits')}</p>;
   }
 
@@ -117,6 +117,13 @@ function LimitsSection({ limits }: { limits: ProviderUsageLimits }) {
         </div>
       ))}
 
+      {limits.credits != null && (
+        <div className="flex items-baseline justify-between gap-3 text-sm" data-testid="provider-usage-credits">
+          <span className="font-medium text-foreground">{t('agents.usage.credits')}</span>
+          <span className="tabular-nums text-foreground">{format.integer(limits.credits)}</span>
+        </div>
+      )}
+
       {limits.extra?.enabled && (
         <div className="text-sm" data-testid="provider-usage-extra">
           <div className="mb-1.5 flex items-baseline justify-between gap-3">
@@ -146,7 +153,7 @@ function StatTile({ label, value, title }: { label: string; value: string; title
   );
 }
 
-function StatsSection({ stats }: { stats: ProviderUsageStats }) {
+function StatsSection({ stats, agent }: { stats: ProviderUsageStats; agent: AgentProvider }) {
   const { t } = useTranslation('settings');
   const format = useFormatters();
   const peak = Math.max(1, ...stats.daily.map(totalTokens));
@@ -227,7 +234,9 @@ function StatsSection({ stats }: { stats: ProviderUsageStats }) {
           </table>
         </div>
       )}
-      <p className="text-xs text-muted-foreground">{t('agents.usage.statsNote')}</p>
+      <p className="text-xs text-muted-foreground">
+        {t(agent === 'antigravity' ? 'agents.usage.statsNoteCloudcliOnly' : 'agents.usage.statsNote')}
+      </p>
     </div>
   );
 }
@@ -298,7 +307,7 @@ export default function ProviderUsagePanel({ agent }: ProviderUsagePanelProps) {
             </div>
           </div>
           {usage.stats
-            ? <StatsSection stats={usage.stats} />
+            ? <StatsSection stats={usage.stats} agent={agent} />
             : <p className="text-sm text-muted-foreground">{t('agents.usage.statsUnavailable')}</p>}
         </section>
       )}
