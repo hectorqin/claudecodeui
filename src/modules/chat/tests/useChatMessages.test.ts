@@ -289,3 +289,23 @@ test('an updated event finds a call launched before this page loaded through its
   const [row] = normalizedToChatMessages([workflowCall, launchAck, killed]);
   assert.equal(row?.taskStatus?.status, 'stopped');
 });
+
+test('names a tool row whose ACP update arrived without its tool_call, and tolerates a missing result', () => {
+  const orphan = message('acp-orphan', {
+    provider: 'antigravity',
+    kind: 'tool_use',
+    toolId: 'call_orphan',
+    toolName: undefined,
+    toolInput: { CommandLine: 'cat notes.txt' },
+  });
+  const result = message('acp-orphan-result', {
+    provider: 'antigravity',
+    kind: 'tool_result',
+    toolId: 'call_orphan',
+    content: undefined,
+  });
+
+  const [row] = normalizedToChatMessages([orphan, result]);
+  assert.equal(row?.toolName, 'Tool');
+  assert.equal(row?.toolResult?.content, '');
+});
