@@ -183,16 +183,22 @@ test('Antigravity token usage is empty when its CloudCLI transcript is missing',
   }
 });
 
-test('Antigravity token usage reads only the transcript tail when it contains a budget', async () => {
+test('Antigravity token usage reads only the transcript tail when it contains both budget kinds', async () => {
   const service = createProviderTokenUsageService({
     getSessionById: () => createSessionRow({ provider: 'antigravity' }),
     getHomeDirectory: () => '/home/test',
     fileExists: () => true,
     readTextFileTail: async () => ({
-      content: JSON.stringify({
-        kind: 'status', text: 'token_budget',
-        tokenBudget: { used: 50, total: 500, inputTokens: 40, outputTokens: 10 },
-      }),
+      content: [
+        JSON.stringify({
+          kind: 'status', text: 'token_budget',
+          tokenBudget: { used: 50, total: 500 },
+        }),
+        JSON.stringify({
+          kind: 'status', text: 'token_budget',
+          tokenBudget: { used: 50, total: 0, inputTokens: 40, outputTokens: 10 },
+        }),
+      ].join('\n'),
       isComplete: false,
     }),
     readTextFile: () => { throw new Error('full read must not happen when the tail has usage'); },
@@ -202,6 +208,36 @@ test('Antigravity token usage reads only the transcript tail when it contains a 
   assert.equal(usage.used, 50);
   assert.equal(usage.inputTokens, 40);
   assert.equal(usage.outputTokens, 10);
+});
+
+test('Antigravity token usage falls back when an incomplete tail has only context usage', async () => {
+  const fullContent = [
+    JSON.stringify({
+      kind: 'status', text: 'token_budget',
+      tokenBudget: { used: 18, total: 0, inputTokens: 15, outputTokens: 3 },
+    }),
+    JSON.stringify({
+      kind: 'status', text: 'token_budget',
+      tokenBudget: { used: 200, total: 1_000 },
+    }),
+  ].join('\n');
+  let fullReads = 0;
+  const service = createProviderTokenUsageService({
+    getSessionById: () => createSessionRow({ provider: 'antigravity' }),
+    getHomeDirectory: () => '/home/test',
+    fileExists: () => true,
+    readTextFileTail: async () => ({
+      content: fullContent.split('\n')[1]!,
+      isComplete: false,
+    }),
+    readTextFile: async () => { fullReads += 1; return fullContent; },
+  });
+
+  const usage = await service.getSessionTokenUsage('app-session');
+  assert.equal(fullReads, 1);
+  assert.equal(usage.used, 200);
+  assert.equal(usage.inputTokens, 15);
+  assert.equal(usage.outputTokens, 3);
 });
 
 test('OpenCode token usage resolves its provider-native id from the session row', async () => {
