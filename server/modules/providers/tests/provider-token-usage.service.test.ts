@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -113,6 +113,70 @@ test('Codex token usage uses the latest token_count snapshot', async () => {
       inputTokens: 40,
       outputTokens: 9,
       breakdown: { input: 40, output: 9 },
+    });
+  } finally {
+    await rm(tempDirectory, { recursive: true, force: true });
+  }
+});
+
+test('Antigravity token usage combines the latest context snapshot and billable turn', async () => {
+  const tempDirectory = await mkdtemp(path.join(tmpdir(), 'provider-token-usage-antigravity-'));
+  const transcriptDirectory = path.join(tempDirectory, '.cloudcli', 'acp-sessions');
+  const sessionFilePath = path.join(transcriptDirectory, 'provider-session.jsonl');
+
+  try {
+    await mkdir(transcriptDirectory, { recursive: true });
+    await writeFile(sessionFilePath, [
+      JSON.stringify({
+        kind: 'status', text: 'token_budget',
+        tokenBudget: { used: 100, total: 1_000 },
+      }),
+      JSON.stringify({
+        kind: 'status', text: 'token_budget',
+        tokenBudget: {
+          used: 30, total: 0, inputTokens: 22, outputTokens: 8,
+          cacheReadTokens: 5, cacheCreationTokens: 2, cacheTokens: 7,
+        },
+      }),
+      JSON.stringify({
+        kind: 'status', text: 'token_budget',
+        tokenBudget: { used: 240, total: 1_000 },
+      }),
+    ].join('\n'));
+
+    const service = createProviderTokenUsageService({
+      getSessionById: () => createSessionRow({ provider: 'antigravity' }),
+      getHomeDirectory: () => tempDirectory,
+    });
+
+    assert.deepEqual(await service.getSessionTokenUsage('app-session'), {
+      used: 240,
+      total: 1_000,
+      inputTokens: 22,
+      outputTokens: 8,
+      cacheReadTokens: 5,
+      cacheCreationTokens: 2,
+      cacheTokens: 7,
+      breakdown: { input: 22, output: 8 },
+    });
+  } finally {
+    await rm(tempDirectory, { recursive: true, force: true });
+  }
+});
+
+test('Antigravity token usage is empty when its CloudCLI transcript is missing', async () => {
+  const tempDirectory = await mkdtemp(path.join(tmpdir(), 'provider-token-usage-antigravity-missing-'));
+  try {
+    const service = createProviderTokenUsageService({
+      getSessionById: () => createSessionRow({ provider: 'antigravity' }),
+      getHomeDirectory: () => tempDirectory,
+    });
+    assert.deepEqual(await service.getSessionTokenUsage('app-session'), {
+      used: 0,
+      total: 0,
+      inputTokens: 0,
+      outputTokens: 0,
+      breakdown: { input: 0, output: 0 },
     });
   } finally {
     await rm(tempDirectory, { recursive: true, force: true });
