@@ -19,6 +19,7 @@ function normalizeStoredMessage(message: NormalizedMessage): NormalizedMessage {
 
 function collapseStreamMessages(messages: NormalizedMessage[], sessionId: string): NormalizedMessage[] {
   const collapsed: NormalizedMessage[] = [];
+  const toolUseIndexes = new Map<string, number>();
   let text = '';
   let timestamp: string | undefined;
   const flush = () => {
@@ -42,6 +43,19 @@ function collapseStreamMessages(messages: NormalizedMessage[], sessionId: string
     }
     flush();
     if (!['session_created', 'status', 'complete'].includes(message.kind)) {
+      if (message.kind === 'tool_use' && message.toolId) {
+        const existingIndex = toolUseIndexes.get(message.toolId);
+        if (existingIndex !== undefined) {
+          const existing = collapsed[existingIndex]!;
+          collapsed[existingIndex] = {
+            ...existing,
+            toolInput: message.toolInput ?? existing.toolInput,
+            status: message.status ?? existing.status,
+          };
+          continue;
+        }
+        toolUseIndexes.set(message.toolId, collapsed.length);
+      }
       collapsed.push({ ...message, sessionId });
     }
   }
