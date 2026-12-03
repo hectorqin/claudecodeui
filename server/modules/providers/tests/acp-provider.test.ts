@@ -128,11 +128,45 @@ test('recorded Antigravity ACP frames normalize into CloudCLI events', async () 
   });
 });
 
+test('ACP tool updates emit results at completion and only input-bearing live updates before it', () => {
+  assert.deepEqual(normalizeAcpUpdate('antigravity', 'app-session', {
+    sessionUpdate: 'tool_call_update',
+    toolCallId: 'tool-1',
+    status: 'in_progress',
+  }), []);
+
+  const [inputUpdate] = normalizeAcpUpdate('antigravity', 'app-session', {
+    sessionUpdate: 'tool_call_update',
+    toolCallId: 'tool-1',
+    status: 'in_progress',
+    rawInput: { path: 'README.md' },
+  });
+  assert.equal(inputUpdate?.kind, 'tool_use');
+  assert.deepEqual(inputUpdate?.toolInput, { path: 'README.md' });
+  assert.equal('content' in inputUpdate!, false);
+  assert.equal('isError' in inputUpdate!, false);
+  assert.equal('toolUseResult' in inputUpdate!, false);
+
+  const [result] = normalizeAcpUpdate('antigravity', 'app-session', {
+    sessionUpdate: 'tool_call_update',
+    toolCallId: 'tool-1',
+    status: 'completed',
+  });
+  assert.equal(result?.kind, 'tool_result');
+  assert.equal(result?.content, '');
+  assert.equal(result?.isError, false);
+});
+
 test('Antigravity history upgrades legacy tool results and preserves current tool results', async () => {
   const result = await new AntigravitySessionsProvider().fetchHistory('app-session', {
     transcriptPath: HISTORY_FIXTURE,
   });
   const toolResults = result.messages.filter((message) => message.kind === 'tool_result');
+  const toolUses = result.messages.filter((message) => message.kind === 'tool_use');
+
+  assert.equal(toolUses.length, 2);
+  assert.deepEqual(toolUses[0]?.toolInput, { command: 'final' });
+  assert.equal(toolUses[0]?.status, 'in_progress');
 
   assert.deepEqual(toolResults.map((message) => ({
     content: message.content,

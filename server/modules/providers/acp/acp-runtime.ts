@@ -94,19 +94,28 @@ export function normalizeAcpUpdate(
         provider,
       })];
     case 'tool_call_update': {
+      const terminal = update.status === 'completed' || update.status === 'failed';
+      if (!terminal && update.rawInput === undefined) return [];
+
       const output = update.rawOutput ?? update.content;
       const outputContent = contentText(output) || (output === undefined ? '' : JSON.stringify(output) ?? '');
-      return [createNormalizedMessage({
-        kind: update.status === 'completed' || update.status === 'failed' ? 'tool_result' : 'tool_use',
+      const common = {
         toolId: update.toolCallId,
         toolName: update.title || update.kind || 'tool',
         toolInput: update.rawInput,
-        content: outputContent,
-        isError: update.status === 'failed',
-        toolUseResult: output,
         status: update.status,
         sessionId,
         provider,
+      };
+      return [createNormalizedMessage(terminal ? {
+        ...common,
+        kind: 'tool_result',
+        content: outputContent,
+        isError: update.status === 'failed',
+        toolUseResult: output,
+      } : {
+        ...common,
+        kind: 'tool_use',
       })];
     }
     case 'usage_update': {
