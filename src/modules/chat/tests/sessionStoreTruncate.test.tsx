@@ -247,6 +247,7 @@ describe('appendRealtime', () => {
       result.current.appendRealtime('session-1', toolMessage({
         id: 'tool-update',
         timestamp: '2026-01-01T00:00:01.000Z',
+        toolName: 'tool',
         toolInput: { path: 'README.md' },
         status: 'in_progress',
       }));
@@ -263,6 +264,7 @@ describe('appendRealtime', () => {
     const stored = result.current.getMessages('session-1');
     assert.equal(stored.filter((message) => message.kind === 'tool_use').length, 1);
     assert.equal(stored[0]?.id, 'tool-call');
+    assert.equal(stored[0]?.toolName, 'Read');
     assert.deepEqual(stored[0]?.toolInput, { path: 'README.md' });
     assert.equal(stored[0]?.status, 'in_progress');
 

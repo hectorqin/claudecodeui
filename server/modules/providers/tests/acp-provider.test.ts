@@ -143,6 +143,7 @@ test('ACP tool updates emit results at completion and only input-bearing live up
   });
   assert.equal(inputUpdate?.kind, 'tool_use');
   assert.deepEqual(inputUpdate?.toolInput, { path: 'README.md' });
+  assert.equal('toolName' in inputUpdate!, false);
   assert.equal('content' in inputUpdate!, false);
   assert.equal('isError' in inputUpdate!, false);
   assert.equal('toolUseResult' in inputUpdate!, false);

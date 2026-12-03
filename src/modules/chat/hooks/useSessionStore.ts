@@ -776,6 +776,7 @@ export function useSessionStore() {
         // This is an update to the original tool card, not a new timeline row.
         id: existing.id,
         timestamp: existing.timestamp,
+        toolName: existing.toolName ?? normalizedMessage.toolName,
         toolInput: normalizedMessage.toolInput ?? existing.toolInput,
         status: normalizedMessage.status ?? existing.status,
       };
