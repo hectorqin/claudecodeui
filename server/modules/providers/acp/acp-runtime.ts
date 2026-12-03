@@ -95,16 +95,15 @@ export function normalizeAcpUpdate(
       })];
     case 'tool_call_update': {
       const output = update.rawOutput ?? update.content;
+      const outputContent = contentText(output) || (output === undefined ? '' : JSON.stringify(output) ?? '');
       return [createNormalizedMessage({
         kind: update.status === 'completed' || update.status === 'failed' ? 'tool_result' : 'tool_use',
         toolId: update.toolCallId,
         toolName: update.title || update.kind || 'tool',
         toolInput: update.rawInput,
-        toolResult: output === undefined ? undefined : {
-          content: contentText(output) || JSON.stringify(output),
-          isError: update.status === 'failed',
-          toolUseResult: output,
-        },
+        content: outputContent,
+        isError: update.status === 'failed',
+        toolUseResult: output,
         status: update.status,
         sessionId,
         provider,

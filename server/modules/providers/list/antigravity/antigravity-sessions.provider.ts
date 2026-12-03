@@ -5,6 +5,18 @@ import type { IProviderSessions } from '@/shared/interfaces.js';
 import type { FetchHistoryOptions, FetchHistoryResult, NormalizedMessage } from '@/shared/types.js';
 import { createNormalizedMessage, sliceTailPage } from '@/shared/utils.js';
 
+function normalizeStoredMessage(message: NormalizedMessage): NormalizedMessage {
+  if (message.kind !== 'tool_result' || message.content !== undefined) return message;
+
+  const legacyResult = message.toolResult;
+  return {
+    ...message,
+    content: legacyResult?.content ?? '',
+    isError: legacyResult?.isError ?? message.isError,
+    toolUseResult: legacyResult?.toolUseResult ?? message.toolUseResult,
+  };
+}
+
 function collapseStreamMessages(messages: NormalizedMessage[], sessionId: string): NormalizedMessage[] {
   const collapsed: NormalizedMessage[] = [];
   let text = '';
@@ -51,7 +63,7 @@ export class AntigravitySessionsProvider implements IProviderSessions {
     try {
       const contents = await readFile(options.transcriptPath ?? acpTranscript.path(providerSessionId), 'utf8');
       messages = contents.split('\n').filter(Boolean).flatMap((line) => {
-        try { return [JSON.parse(line) as NormalizedMessage]; } catch { return []; }
+        try { return [normalizeStoredMessage(JSON.parse(line) as NormalizedMessage)]; } catch { return []; }
       });
     } catch {
       // agy's native conversation format is private and changes between releases.

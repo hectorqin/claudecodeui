@@ -139,6 +139,24 @@ test('preserves the canonical answers already attached to a history row', () => 
   assert.deepEqual(JSON.parse(String(row?.toolInput)), toolInput);
 });
 
+test('treats missing tool result content as empty instead of crashing', () => {
+  const toolUse = message('tool-use-missing-content', {
+    kind: 'tool_use',
+    toolId: 'tool-missing-content',
+    toolName: 'Read',
+  });
+
+  for (const content of [undefined, null]) {
+    const toolResult = message('tool-result-missing-content', {
+      kind: 'tool_result',
+      toolId: 'tool-missing-content',
+      content: content as string | undefined,
+    });
+    const [row] = normalizedToChatMessages([toolUse, toolResult]);
+    assert.equal(row?.toolResult?.content, '');
+  }
+});
+
 test('preserves existing UI objects when an older message is prepended', () => {
   const first = message('first', { content: 'First loaded message' });
   const second = message('second', { content: 'Second loaded message' });
