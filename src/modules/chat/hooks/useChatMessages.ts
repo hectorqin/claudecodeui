@@ -482,7 +482,8 @@ export function normalizedToChatMessages(messages: NormalizedMessage[]): ChatMes
           content: '',
           timestamp: msg.timestamp,
           isToolUse: true,
-          toolName: msg.toolName,
+          // An ACP update that arrives without its tool_call carries no name; renderers assume a string.
+          toolName: msg.toolName || 'Tool',
           toolInput: typeof msg.toolInput === 'string' ? msg.toolInput : JSON.stringify(msg.toolInput ?? '', null, 2),
           toolId: msg.toolId,
           toolResult,
