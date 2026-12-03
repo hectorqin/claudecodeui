@@ -1,7 +1,7 @@
 import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import type { ChildProcess } from 'node:child_process';
+import { execFile, type ChildProcess } from 'node:child_process';
 
 import spawn from 'cross-spawn';
 
@@ -17,6 +17,11 @@ import { antigravityPreset } from './antigravity-preset.js';
  * it is signed in. The one reliable check is the agent itself: `session/new`
  * succeeds (and names the account tier) only for a signed-in agent. Creating a
  * session runs no model turn, so the check costs no quota.
+ *
+ * agy saves every session as a conversation, even one that never ran a turn,
+ * and `session/close` does not remove it. The probe's session is therefore
+ * deleted with `agy conversations clean` once the agent has exited, or each
+ * probe would leave an empty "(untitled)" conversation behind.
  */
 export type AntigravityAccount = {
   authenticated: boolean;
@@ -33,7 +38,32 @@ type ProbeDependencies = {
   }) => ChildProcess;
   now?: () => number;
   timeoutMs?: number;
+  /** Deletes one saved agy conversation by id. */
+  deleteConversation?: (conversationId: string) => Promise<void>;
 };
+
+const deleteAgyConversation = (conversationId: string): Promise<void> => new Promise((resolve, reject) => {
+  execFile(
+    antigravityPreset.command(),
+    ['conversations', 'clean', '--yes', conversationId],
+    { timeout: 15_000, env: process.env },
+    (error) => (error ? reject(error) : resolve()),
+  );
+});
+
+/** Resolves once the child has exited, or after `ms` if it never says so. */
+const waitForExit = (child: ChildProcess, ms: number): Promise<void> => new Promise((resolve) => {
+  if (child.exitCode !== null && child.exitCode !== undefined) {
+    resolve();
+    return;
+  }
+  const timer = setTimeout(resolve, ms);
+  timer.unref?.();
+  child.once('exit', () => {
+    clearTimeout(timer);
+    resolve();
+  });
+});
 
 /** A signed-in result stays good for a while; a signed-out one is retried soon so a fresh login shows up quickly. */
 const SIGNED_IN_TTL_MS = 5 * 60_000;
@@ -58,6 +88,7 @@ async function runProbe(dependencies: ProbeDependencies): Promise<AntigravityAcc
   client.on('request', (message: { id?: string | number; method?: string }) => {
     if (message.id !== undefined) client.respondError(message.id, -32601, `Not supported: ${message.method ?? ''}`);
   });
+  let probeSessionId: string | null = null;
   try {
     const init = await client.call('initialize', {
       protocolVersion: 1,
@@ -67,6 +98,7 @@ async function runProbe(dependencies: ProbeDependencies): Promise<AntigravityAcc
     const session = await client.call('session/new', { cwd, mcpServers: [] }, timeoutMs) as AcpSessionResult & {
       _meta?: { antigravity?: { tier?: { name?: unknown } } };
     };
+    probeSessionId = typeof session.sessionId === 'string' && session.sessionId ? session.sessionId : null;
     extractAcpModels(session, antigravityPreset);
     const tierName = session._meta?.antigravity?.tier?.name;
     if (session.sessionId && init.agentCapabilities?.sessionCapabilities?.close) {
@@ -82,7 +114,13 @@ async function runProbe(dependencies: ProbeDependencies): Promise<AntigravityAcc
     };
   } finally {
     client.close();
+    const exited = waitForExit(child, 3_000);
     child.kill();
+    await exited;
+    if (probeSessionId) {
+      // Best effort: a conversation left behind is clutter, not a failed probe.
+      await (dependencies.deleteConversation ?? deleteAgyConversation)(probeSessionId).catch(() => undefined);
+    }
     await rm(cwd, { recursive: true, force: true }).catch(() => undefined);
   }
 }

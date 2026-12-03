@@ -23,7 +23,16 @@ function fakeAgent(answer: (method: string) => Reply) {
     const child = new EventEmitter() as ChildProcess;
     const stdin = new PassThrough();
     const stdout = new PassThrough();
-    Object.assign(child, { stdin, stdout, stderr: new PassThrough(), kill: () => true });
+    Object.assign(child, {
+      stdin,
+      stdout,
+      stderr: new PassThrough(),
+      exitCode: null,
+      kill: () => {
+        setImmediate(() => child.emit('exit', 0, null));
+        return true;
+      },
+    });
     readline.createInterface({ input: stdin }).on('line', (line) => {
       const frame = JSON.parse(line) as Frame;
       if (frame.id === undefined || !frame.method) return;
@@ -34,6 +43,9 @@ function fakeAgent(answer: (method: string) => Reply) {
   };
   return { spawnProcess, calls, spawns: () => spawns };
 }
+
+/** Tests never touch the real agy's saved conversations. */
+const noDelete = async () => undefined;
 
 const signedIn = (method: string): Reply => {
   if (method === 'initialize') {
@@ -57,7 +69,7 @@ const signedIn = (method: string): Reply => {
 test('a signed-in agent reports its plan, refreshes models, and closes the probe session', async () => {
   resetAntigravityAccountCache();
   const agent = fakeAgent(signedIn);
-  const account = await getAntigravityAccount({ force: true }, { spawnProcess: agent.spawnProcess });
+  const account = await getAntigravityAccount({ force: true }, { spawnProcess: agent.spawnProcess, deleteConversation: noDelete });
   assert.deepEqual(account, { authenticated: true, tier: 'Google AI Pro', error: null });
   assert.deepEqual(agent.calls, ['initialize', 'session/new', 'session/close']);
   assert.equal(antigravityModelCache.get().DEFAULT, 'gemini-9-probe-high');
@@ -69,7 +81,7 @@ test('a session/new auth error reads as signed out, with a short cache', async (
   const agent = fakeAgent((method) => (method === 'session/new'
     ? { error: { code: -32000, message: 'You are not logged into Antigravity.' } }
     : signedIn(method)));
-  const deps = { spawnProcess: agent.spawnProcess, now: () => clock };
+  const deps = { spawnProcess: agent.spawnProcess, now: () => clock, deleteConversation: noDelete };
   const account = await getAntigravityAccount({}, deps);
   assert.equal(account.authenticated, false);
   assert.equal(account.error, 'Not signed in; run agy and sign in first');
@@ -84,9 +96,39 @@ test('a session/new auth error reads as signed out, with a short cache', async (
 test('concurrent callers share one probe, and a signed-in result is cached', async () => {
   resetAntigravityAccountCache();
   const agent = fakeAgent(signedIn);
-  const deps = { spawnProcess: agent.spawnProcess, now: () => 0 };
+  const deps = { spawnProcess: agent.spawnProcess, now: () => 0, deleteConversation: noDelete };
   const [a, b] = await Promise.all([getAntigravityAccount({}, deps), getAntigravityAccount({}, deps)]);
   assert.equal(a, b);
   await getAntigravityAccount({}, deps);
   assert.equal(agent.spawns(), 1);
+});
+
+test('the probe deletes its own saved conversation after the agent exits, and only when one was created', async () => {
+  resetAntigravityAccountCache();
+  const deleted: string[] = [];
+  const deleteConversation = async (id: string) => {
+    deleted.push(id);
+  };
+  const agent = fakeAgent(signedIn);
+  const account = await getAntigravityAccount({ force: true }, { spawnProcess: agent.spawnProcess, deleteConversation });
+  assert.equal(account.authenticated, true);
+  assert.deepEqual(deleted, ['probe-1']);
+
+  // A signed-out agent created no session, so there is nothing to delete.
+  resetAntigravityAccountCache();
+  const signedOut = fakeAgent((method) => (method === 'session/new'
+    ? { error: { code: -32000, message: 'Authentication required' } }
+    : signedIn(method)));
+  await getAntigravityAccount({ force: true }, { spawnProcess: signedOut.spawnProcess, deleteConversation });
+  assert.deepEqual(deleted, ['probe-1']);
+
+  // A failed delete does not fail the probe.
+  resetAntigravityAccountCache();
+  const again = await getAntigravityAccount({ force: true }, {
+    spawnProcess: fakeAgent(signedIn).spawnProcess,
+    deleteConversation: async () => {
+      throw new Error('agy busy');
+    },
+  });
+  assert.equal(again.authenticated, true);
 });
