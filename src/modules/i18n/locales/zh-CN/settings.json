@@ -564,7 +564,9 @@
       "noActivity_one": "近 {{count}} 天没有使用记录。",
       "noActivity_other": "近 {{count}} 天没有使用记录。",
       "statsUnavailable": "无法读取本机会话记录。",
-      "statsNote": "根据本服务器上的会话记录统计，包括不是从 CloudCLI 启动的会话。"
+      "statsNote": "根据本服务器上的会话记录统计，包括不是从 CloudCLI 启动的会话。",
+      "credits": "AI 积分余额",
+      "statsNoteCloudcliOnly": "根据本服务器上通过 CloudCLI 运行的 Antigravity 会话统计，不包括在别处启动的 agy 会话。"
     }
   },
   "permissions": {

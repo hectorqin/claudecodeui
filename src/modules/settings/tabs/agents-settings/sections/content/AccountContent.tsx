@@ -206,7 +206,7 @@ export default function AccountContent({ agent, authStatus, onLogin }: AccountCo
         </div>
       </div>
 
-      {authStatus.authenticated && (agent === 'claude' || agent === 'codex') && (
+      {authStatus.authenticated && (agent === 'claude' || agent === 'codex' || agent === 'antigravity') && (
         <ProviderUsagePanel key={agent} agent={agent} />
       )}
     </div>

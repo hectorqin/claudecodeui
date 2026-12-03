@@ -4,6 +4,8 @@ import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
 
+import { getAntigravityAccount } from '@/modules/providers/list/antigravity/antigravity-account.js';
+import { readAntigravityUsage } from '@/modules/providers/list/antigravity/antigravity-usage.provider.js';
 import { claudeRateLimits } from '@/modules/providers/list/claude/claude-rate-limits.js';
 import { ClaudeUsageUnsupportedError, readClaudeUsageViaSdk } from '@/modules/providers/list/claude/claude-usage.provider.js';
 import { codexAppServer } from '@/modules/providers/list/codex/codex-app-server.client.js';
@@ -26,14 +28,22 @@ import { readObjectRecord, readOptionalString } from '@/shared/utils.js';
  *
  * Limits are read through each provider's own CLI, never with credentials
  * this server reads itself: Claude through the Agent SDK's `/usage` control
- * request, Codex through `codex app-server`. Each read starts a CLI process,
+ * request, Codex through `codex app-server`, Antigravity through agy's
+ * read-only `/usage` and `/credits` print-mode commands. Each read starts a CLI process,
  * so results are cached. Claude's cache is longer because the windows seen
  * in chat `rate_limit_event`s are laid over it as they arrive.
  * Statistics are read from the transcripts and cached per file by mtime and
  * size, so only files written since the last request are parsed again.
  */
 
-const LIMITS_CACHE_MS: Record<'claude' | 'codex', number> = { claude: 5 * 60_000, codex: 60_000 };
+type UsageProvider = 'claude' | 'codex' | 'antigravity';
+const USAGE_PROVIDERS = new Set<LLMProvider>(['claude', 'codex', 'antigravity']);
+const LIMITS_CACHE_MS: Record<UsageProvider, number> = { claude: 5 * 60_000, codex: 60_000, antigravity: 60_000 };
+/** agy names its windows by length; these map them to the ids the panel labels. */
+const AGY_WINDOWS: Record<string, { id: string; windowMinutes: number }> = {
+  '5h': { id: 'session', windowMinutes: 300 },
+  weekly: { id: 'weekly', windowMinutes: 10_080 },
+};
 /** A forced refresh still waits this long after the last read, so a button mashed in a loop cannot hammer the provider. */
 const LIMITS_MIN_REFRESH_MS = 10_000;
 export const USAGE_STATS_MAX_DAYS = 31;
@@ -63,6 +73,9 @@ type ProviderUsageServiceDependencies = {
   readClaudeUsage: () => Promise<unknown>;
   getAuthMethod: (provider: LLMProvider) => Promise<string | null>;
   readCodexRateLimits: () => Promise<{ account: unknown; rateLimits: unknown; rateLimitsError: string | null }>;
+  readAntigravityUsage: () => Promise<{ usage: unknown; credits: unknown }>;
+  /** agy's plan (tier) name from its sign-in probe; null when signed out. */
+  getAntigravityPlan: () => Promise<string | null>;
 };
 
 type GetUsageOptions = {
@@ -178,6 +191,74 @@ export function parseCodexRateLimits(snapshot: unknown): { windows: ProviderUsag
     });
   }
   return { windows, plan: readOptionalString(record.planType) ?? readOptionalString(record.plan_type) ?? null };
+}
+
+/**
+ * Maps agy's `/usage` data (model groups, each with buckets reporting the
+ * fraction *remaining*) to windows of the fraction used. With one group its
+ * 5-hour and weekly buckets get the shared window ids; with several, each
+ * bucket is labelled with its group.
+ */
+export function parseAntigravityUsage(data: unknown): ProviderUsageWindow[] {
+  const groups = Array.isArray(readObjectRecord(data)?.groups) ? (readObjectRecord(data)?.groups as unknown[]) : [];
+  const windows: ProviderUsageWindow[] = [];
+  for (const groupValue of groups) {
+    const group = readObjectRecord(groupValue);
+    const groupName = readOptionalString(group?.name) ?? '';
+    const buckets = Array.isArray(group?.buckets) ? group.buckets : [];
+    for (const bucketValue of buckets) {
+      const bucket = readObjectRecord(bucketValue);
+      const remaining = readNumber(bucket?.remaining_fraction);
+      if (!bucket || remaining === null) continue;
+      const known = AGY_WINDOWS[readOptionalString(bucket.window) ?? ''];
+      const bucketName = readOptionalString(bucket.name) ?? readOptionalString(bucket.id) ?? 'limit';
+      const shared = groups.length === 1 && known;
+      windows.push({
+        id: shared ? known.id : `${groupName}:${readOptionalString(bucket.id) ?? bucketName}`,
+        ...(shared ? {} : { label: groupName ? `${groupName} · ${bucketName}` : bucketName }),
+        percent: clampPercent((1 - remaining) * 100),
+        resetsAt: toIso(bucket.reset_time),
+        windowMinutes: known?.windowMinutes ?? null,
+      });
+    }
+  }
+  // Shortest window first, as for the other providers.
+  return windows.sort((a, b) => (a.windowMinutes ?? Infinity) - (b.windowMinutes ?? Infinity));
+}
+
+/**
+ * Reads the per-turn token usage CloudCLI records in its own ACP transcripts
+ * (`~/.cloudcli/acp-sessions/*.jsonl`) for one ACP provider. agy keeps its
+ * own conversations as protobuf, so only sessions run through CloudCLI are
+ * counted. Each `token_budget` status with token counts is one prompt turn;
+ * the ones without are context-window snapshots.
+ */
+export async function readAcpTranscriptUsage(filePath: string, provider: string): Promise<UsageRecord[]> {
+  const records: UsageRecord[] = [];
+  await forEachLine(filePath, (line) => {
+    if (!line.includes('"token_budget"') || !line.includes('"inputTokens"')) return;
+    let entry: Record<string, unknown> | null;
+    try {
+      entry = readObjectRecord(JSON.parse(line));
+    } catch {
+      return;
+    }
+    const budget = readObjectRecord(entry?.tokenBudget);
+    const timestamp = Date.parse(String(entry?.timestamp ?? ''));
+    if (!entry || entry.provider !== provider || !budget || Number.isNaN(timestamp)) return;
+    records.push({
+      key: readOptionalString(entry.id) ?? `${filePath}|${timestamp}`,
+      timestamp,
+      model: readOptionalString(entry.model) ?? provider,
+      sessionId: readOptionalString(entry.sessionId) ?? filePath,
+      inputTokens: readNumber(budget.inputTokens) ?? 0,
+      outputTokens: readNumber(budget.outputTokens) ?? 0,
+      cacheReadTokens: readNumber(budget.cacheReadTokens) ?? 0,
+      cacheCreationTokens: readNumber(budget.cacheCreationTokens) ?? 0,
+      requests: 1,
+    });
+  });
+  return records;
 }
 
 /**
@@ -363,6 +444,11 @@ export function createProviderUsageService(overrides: Partial<ProviderUsageServi
     readClaudeUsage: () => readClaudeUsageViaSdk(),
     getAuthMethod: async (provider) => (await providerAuthService.getProviderAuthStatus(provider)).method,
     readCodexRateLimits: () => codexAppServer.readRateLimits(),
+    readAntigravityUsage: () => readAntigravityUsage(),
+    getAntigravityPlan: async () => {
+      const account = await getAntigravityAccount();
+      return account.authenticated ? account.tier ?? null : null;
+    },
     ...overrides,
   };
 
@@ -440,7 +526,27 @@ export function createProviderUsageService(overrides: Partial<ProviderUsageServi
     }
   };
 
-  const getLimits = async (provider: 'claude' | 'codex', refresh: boolean) => {
+  const readAntigravityLimits = async (): Promise<{ plan: string | null; limits: ProviderUsageLimits }> => {
+    const [plan, read] = await Promise.all([
+      deps.getAntigravityPlan().catch(() => null),
+      deps.readAntigravityUsage().then(
+        (value) => ({ value, error: null as string | null }),
+        (error: unknown) => ({ value: null, error: error instanceof Error ? error.message : String(error) }),
+      ),
+    ]);
+    if (!read.value) return { plan, limits: limitsResult('error', read.error) };
+    const windows = parseAntigravityUsage(read.value.usage);
+    const credits = readNumber(readObjectRecord(read.value.credits)?.remaining_credits);
+    return { plan, limits: { ...limitsResult('ok', null, windows), credits } };
+  };
+
+  const readLimits = (provider: UsageProvider) => {
+    if (provider === 'claude') return readClaudeLimits();
+    if (provider === 'codex') return readCodexLimits();
+    return readAntigravityLimits();
+  };
+
+  const getLimits = async (provider: UsageProvider, refresh: boolean) => {
     const cached = limitsCache.get(provider);
     const age = cached ? deps.now() - cached.at : Infinity;
     if (cached && (age < LIMITS_MIN_REFRESH_MS || (!refresh && age < LIMITS_CACHE_MS[provider]))) {
@@ -448,7 +554,7 @@ export function createProviderUsageService(overrides: Partial<ProviderUsageServi
     }
     let pending = inflightLimits.get(provider);
     if (!pending) {
-      pending = (provider === 'claude' ? readClaudeLimits() : readCodexLimits()).finally(() => {
+      pending = readLimits(provider).finally(() => {
         inflightLimits.delete(provider);
       });
       inflightLimits.set(provider, pending);
@@ -458,15 +564,25 @@ export function createProviderUsageService(overrides: Partial<ProviderUsageServi
     return value;
   };
 
-  const getStats = async (provider: 'claude' | 'codex', days: number, tzOffsetMinutes: number): Promise<ProviderUsageStats> => {
+  /** Where each provider's transcripts live, how deep to look and how to read one. */
+  const transcriptSource = (provider: UsageProvider, home: string) => {
+    if (provider === 'claude') return { root: path.join(home, '.claude', 'projects'), depth: 3, read: readClaudeTranscriptUsage };
+    if (provider === 'codex') return { root: path.join(home, '.codex', 'sessions'), depth: 3, read: readCodexTranscriptUsage };
+    return {
+      root: path.join(home, '.cloudcli', 'acp-sessions'),
+      depth: 0,
+      read: (filePath: string) => readAcpTranscriptUsage(filePath, provider),
+    };
+  };
+
+  const getStats = async (provider: UsageProvider, days: number, tzOffsetMinutes: number): Promise<ProviderUsageStats> => {
     const now = deps.now();
     // One extra day so a zone ahead of the server still gets its whole first day.
     const since = now - (days + 1) * 86_400_000;
     const home = deps.getHomeDirectory();
-    const files = provider === 'claude'
-      ? await findRecentJsonl(path.join(home, '.claude', 'projects'), since, 3)
-      : await findRecentJsonl(path.join(home, '.codex', 'sessions'), since, 3);
-    const reader = provider === 'claude' ? readClaudeTranscriptUsage : readCodexTranscriptUsage;
+    const source = transcriptSource(provider, home);
+    const files = await findRecentJsonl(source.root, since, source.depth);
+    const reader = source.read;
 
     const records: UsageRecord[] = [];
     for (const file of files) {
@@ -484,7 +600,7 @@ export function createProviderUsageService(overrides: Partial<ProviderUsageServi
     // Files that fell out of the window are dropped so the cache does not grow forever.
     const live = new Set(files.map((file) => file.path));
     for (const key of fileCache.keys()) {
-      if (!live.has(key) && key.startsWith(provider === 'claude' ? path.join(home, '.claude') : path.join(home, '.codex'))) {
+      if (!live.has(key) && key.startsWith(source.root)) {
         fileCache.delete(key);
       }
     }
@@ -493,14 +609,15 @@ export function createProviderUsageService(overrides: Partial<ProviderUsageServi
 
   return {
     async getUsage(provider: LLMProvider, options: GetUsageOptions = {}): Promise<ProviderUsage> {
-      if (provider !== 'claude' && provider !== 'codex') {
+      if (!USAGE_PROVIDERS.has(provider)) {
         return { provider, supported: false, plan: null, limits: null, stats: null };
       }
+      const usageProvider = provider as UsageProvider;
       const days = Math.max(1, Math.min(USAGE_STATS_MAX_DAYS, Math.floor(options.days ?? 7)));
       const tzOffsetMinutes = Math.max(-14 * 60, Math.min(14 * 60, Math.round(options.tzOffsetMinutes ?? 0)));
       const [limitsResultValue, stats] = await Promise.all([
-        getLimits(provider, options.refresh === true),
-        getStats(provider, days, tzOffsetMinutes).catch(() => null),
+        getLimits(usageProvider, options.refresh === true),
+        getStats(usageProvider, days, tzOffsetMinutes).catch(() => null),
       ]);
       return { provider, supported: true, plan: limitsResultValue.plan, limits: limitsResultValue.limits, stats };
     },

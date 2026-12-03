@@ -90,6 +90,18 @@ describe('ProviderUsagePanel', () => {
     expect(await screen.findByText('Plan limits are only available when Codex is signed in with ChatGPT.')).toBeTruthy();
   });
 
+  it('shows Antigravity credits and says its statistics cover CloudCLI sessions only', async () => {
+    answer = claudeUsage({
+      provider: 'antigravity',
+      plan: 'Google AI Pro',
+      limits: { status: 'ok', windows: [{ id: 'weekly', percent: 1, resetsAt: null, windowMinutes: 10_080 }], extra: null, message: null, fetchedAt: new Date().toISOString(), credits: 0 },
+    });
+    render(<ProviderUsagePanel agent="antigravity" />);
+    expect(await screen.findByText('AI credits remaining')).toBeTruthy();
+    expect(screen.getByTestId('provider-usage-credits').textContent).toContain('0');
+    expect(screen.getByText(/run through CloudCLI on this server/)).toBeTruthy();
+  });
+
   it('renders nothing for a provider without a usage source', async () => {
     answer = { provider: 'cursor', supported: false, plan: null, limits: null, stats: null };
     const { container } = render(<ProviderUsagePanel agent="cursor" />);
