@@ -243,7 +243,7 @@ function emptyAcpTokenUsage(): TokenUsageResult {
 }
 
 /** Combines ACP's latest context snapshot with its latest billable turn. */
-function findAcpTokenUsage(fileContent: string): TokenUsageResult {
+function findAcpTokenUsage(fileContent: string): TokenUsageResult | null {
   let contextBudget: AnyRecord | null = null;
   let billableBudget: AnyRecord | null = null;
 
@@ -265,7 +265,7 @@ function findAcpTokenUsage(fileContent: string): TokenUsageResult {
     }
   }
 
-  if (!contextBudget && !billableBudget) return emptyAcpTokenUsage();
+  if (!contextBudget && !billableBudget) return null;
 
   const inputTokens = readUsageNumber(billableBudget?.inputTokens);
   const outputTokens = readUsageNumber(billableBudget?.outputTokens);
@@ -561,7 +561,11 @@ export function createProviderTokenUsageService(
           `${safeProviderSessionId}.jsonl`,
         );
         if (!dependencies.fileExists(sessionFilePath)) return emptyAcpTokenUsage();
-        return findAcpTokenUsage(await dependencies.readTextFile(sessionFilePath));
+        const tail = await dependencies.readTextFileTail(sessionFilePath, TOKEN_USAGE_TAIL_BYTES);
+        const tailUsage = findAcpTokenUsage(tail.content);
+        if (tailUsage || tail.isComplete) return tailUsage ?? emptyAcpTokenUsage();
+        return findAcpTokenUsage(await dependencies.readTextFile(sessionFilePath))
+          ?? emptyAcpTokenUsage();
       }
 
       let sessionFilePath = session.jsonl_path;
