@@ -56,6 +56,15 @@ function collapseStreamMessages(messages: NormalizedMessage[], sessionId: string
         }
         toolUseIndexes.set(message.toolId, collapsed.length);
       }
+      if (message.kind === 'tool_result' && message.toolId) {
+        // Transcripts written before tool_use carried its final status still
+        // end a call with an in_progress card; its result settles it.
+        const useIndex = toolUseIndexes.get(message.toolId);
+        const use = useIndex === undefined ? undefined : collapsed[useIndex];
+        if (use && (use.status === undefined || use.status === 'pending' || use.status === 'in_progress')) {
+          collapsed[useIndex!] = { ...use, status: message.status ?? (message.isError ? 'failed' : 'completed') };
+        }
+      }
       collapsed.push({ ...message, sessionId });
     }
   }

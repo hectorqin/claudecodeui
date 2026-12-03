@@ -116,13 +116,15 @@ test('recorded Antigravity ACP frames normalize into CloudCLI events', async () 
     .flatMap((frame) => normalizeAcpUpdate('antigravity', 'app-session', frame.params.update));
 
   assert.deepEqual(updates.map((event) => event.kind), [
-    'thinking', 'tool_use', 'tool_result', 'stream_delta', 'status', 'status',
+    'thinking', 'tool_use', 'tool_use', 'tool_result', 'stream_delta', 'status', 'status',
   ]);
   assert.equal(updates[1]?.toolName, 'Run write_file?');
-  assert.equal(updates[2]?.content, '{"path":"notes.txt"}');
-  assert.equal(updates[2]?.isError, false);
-  assert.deepEqual(updates[2]?.toolUseResult, { path: 'notes.txt' });
-  assert.deepEqual(updates[4]?.tokenBudget, {
+  // The completion first settles the card's status, then carries the result.
+  assert.equal(updates[2]?.status, 'completed');
+  assert.equal(updates[3]?.content, '{"path":"notes.txt"}');
+  assert.equal(updates[3]?.isError, false);
+  assert.deepEqual(updates[3]?.toolUseResult, { path: 'notes.txt' });
+  assert.deepEqual(updates[5]?.tokenBudget, {
     used: 4096,
     total: 1048576,
   });
@@ -148,11 +150,15 @@ test('ACP tool updates emit results at completion and only input-bearing live up
   assert.equal('isError' in inputUpdate!, false);
   assert.equal('toolUseResult' in inputUpdate!, false);
 
-  const [result] = normalizeAcpUpdate('antigravity', 'app-session', {
+  const [settle, result] = normalizeAcpUpdate('antigravity', 'app-session', {
     sessionUpdate: 'tool_call_update',
     toolCallId: 'tool-1',
     status: 'completed',
   });
+  assert.equal(settle?.kind, 'tool_use');
+  assert.equal(settle?.toolId, 'tool-1');
+  assert.equal(settle?.status, 'completed');
+  assert.equal('toolName' in settle!, false);
   assert.equal(result?.kind, 'tool_result');
   assert.equal(result?.content, '');
   assert.equal(result?.isError, false);
@@ -167,7 +173,8 @@ test('Antigravity history upgrades legacy tool results and preserves current too
 
   assert.equal(toolUses.length, 2);
   assert.deepEqual(toolUses[0]?.toolInput, { command: 'final' });
-  assert.equal(toolUses[0]?.status, 'in_progress');
+  // The legacy card last said in_progress; its failed result settles it.
+  assert.equal(toolUses[0]?.status, 'failed');
 
   assert.deepEqual(toolResults.map((message) => ({
     content: message.content,
