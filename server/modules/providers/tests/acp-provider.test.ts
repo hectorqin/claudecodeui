@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
+import type { ChildProcess } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { readFile, rm } from 'node:fs/promises';
+import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-
-import type { ChildProcess } from 'node:child_process';
 
 import { AcpJsonRpcClient } from '@/modules/providers/acp/acp-json-rpc.client.js';
 import {
@@ -14,7 +14,10 @@ import {
   normalizeAcpUpdate,
   type AcpProviderPreset,
 } from '@/modules/providers/acp/acp-runtime.js';
-import { antigravityPreset } from '@/modules/providers/list/antigravity/antigravity-preset.js';
+import {
+  antigravityPreset,
+  resolveAntigravityBinary,
+} from '@/modules/providers/list/antigravity/antigravity-preset.js';
 import { AntigravitySessionsProvider } from '@/modules/providers/list/antigravity/antigravity-sessions.provider.js';
 import type { NormalizedMessage, ProviderRuntimeContext, ProviderRuntimeWriter } from '@/shared/types.js';
 
@@ -154,6 +157,32 @@ test('Antigravity permission modes map to ACP modes without a yolo mode', () => 
   });
 });
 
+test('Antigravity binary resolution falls back from environment to PATH to the user install', () => {
+  const pathBinaryName = process.platform === 'win32' ? 'agy.exe' : 'agy';
+  const executablePaths = new Set([
+    path.join('/service-bin', pathBinaryName),
+    path.join('/user-home', '.local', 'bin', 'agy'),
+  ]);
+  const isExecutable = (filePath: string) => executablePaths.has(filePath);
+
+  assert.equal(resolveAntigravityBinary({
+    env: { ANTIGRAVITY_BINARY_PATH: '/configured/agy', AGY_BINARY_PATH: '/legacy/agy', PATH: '/service-bin' },
+    homeDirectory: '/user-home', isExecutable,
+  }), '/configured/agy');
+  assert.equal(resolveAntigravityBinary({
+    env: { AGY_BINARY_PATH: '/legacy/agy', PATH: '/service-bin' },
+    homeDirectory: '/user-home', isExecutable,
+  }), '/legacy/agy');
+  assert.equal(resolveAntigravityBinary({
+    env: { PATH: `/missing${path.delimiter}/service-bin` },
+    homeDirectory: '/user-home', isExecutable,
+  }), 'agy');
+  assert.equal(resolveAntigravityBinary({
+    env: { PATH: '/missing' },
+    homeDirectory: '/user-home', isExecutable,
+  }), path.join('/user-home', '.local', 'bin', 'agy'));
+});
+
 test('generic ACP runtime skips optional mode and config methods when the agent advertises neither', async () => {
   const methods: string[] = [];
   const sessionId = `minimal-${Date.now()}`;
@@ -207,7 +236,7 @@ test('ACP process exit interrupts post-settle continuation and completes with fa
   }
 });
 
-test('concurrent ACP sessions isolate permission requests that reuse the same RPC id', async () => {
+test('default ACP permission mode waits for approval and writes allow or deny back to the agent', async () => {
   const createPermissionAgent = (sessionId: string, selections: string[]) => {
     let promptId: string | number | undefined;
     return scriptedChild((frame, { send }) => {
@@ -244,8 +273,18 @@ test('concurrent ACP sessions isolate permission requests that reuse the same RP
   });
   const first = collectingWriter();
   const second = collectingWriter();
-  const firstRun = firstRuntime.run('one', { sessionId: 'app-one', cwd: process.cwd() }, first.writer, runtimeContext);
-  const secondRun = secondRuntime.run('two', { sessionId: 'app-two', cwd: process.cwd() }, second.writer, runtimeContext);
+  const firstRun = firstRuntime.run(
+    'one',
+    { sessionId: 'app-one', cwd: process.cwd(), permissionMode: 'default' },
+    first.writer,
+    runtimeContext,
+  );
+  const secondRun = secondRuntime.run(
+    'two',
+    { sessionId: 'app-two', cwd: process.cwd(), permissionMode: 'default' },
+    second.writer,
+    runtimeContext,
+  );
   try {
     await waitFor(() => first.messages.some((message) => message.kind === 'permission_request')
       && second.messages.some((message) => message.kind === 'permission_request'));

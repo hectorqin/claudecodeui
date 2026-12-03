@@ -1,3 +1,4 @@
+import { accessSync, constants } from 'node:fs';
 import { access } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -9,8 +10,35 @@ import { antigravityModelCache } from './antigravity-model-cache.js';
 
 export const ANTIGRAVITY_MINIMUM_VERSION = '1.5.12';
 
-export const resolveAntigravityBinary = (): string =>
-  process.env.ANTIGRAVITY_BINARY_PATH?.trim() || process.env.AGY_BINARY_PATH?.trim() || 'agy';
+type BinaryResolutionDependencies = {
+  env?: NodeJS.ProcessEnv;
+  homeDirectory?: string;
+  isExecutable?: (filePath: string) => boolean;
+};
+
+export const resolveAntigravityBinary = (dependencies: BinaryResolutionDependencies = {}): string => {
+  const env = dependencies.env ?? process.env;
+  const configured = env.ANTIGRAVITY_BINARY_PATH?.trim() || env.AGY_BINARY_PATH?.trim();
+  if (configured) return configured;
+
+  const isExecutable = dependencies.isExecutable ?? ((filePath: string) => {
+    try {
+      accessSync(filePath, constants.X_OK);
+      return true;
+    } catch {
+      return false;
+    }
+  });
+  const extensions = process.platform === 'win32'
+    ? (env.PATHEXT ?? '.EXE;.CMD;.BAT;.COM').split(';')
+    : [''];
+  const pathHasAgy = (env.PATH ?? '').split(path.delimiter).some((directory) =>
+    directory && extensions.some((extension) => isExecutable(path.join(directory, `agy${extension.toLowerCase()}`))));
+  if (pathHasAgy) return 'agy';
+
+  const userBinary = path.join(dependencies.homeDirectory ?? os.homedir(), '.local', 'bin', 'agy');
+  return isExecutable(userBinary) ? userBinary : 'agy';
+};
 
 export async function hasAntigravityCredential(): Promise<boolean> {
   try {
