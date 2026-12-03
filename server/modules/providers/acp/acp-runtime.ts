@@ -108,16 +108,19 @@ export function normalizeAcpUpdate(
         sessionId,
         provider,
       };
-      return [createNormalizedMessage(terminal ? {
-        ...common,
-        kind: 'tool_result',
-        content: outputContent,
-        isError: update.status === 'failed',
-        toolUseResult: output,
-      } : {
-        ...common,
-        kind: 'tool_use',
-      })];
+      if (!terminal) return [createNormalizedMessage({ ...common, kind: 'tool_use' })];
+      return [
+        // Settle the card's own status first: a card that last reported
+        // in_progress keeps showing Running even after its result arrives.
+        createNormalizedMessage({ toolId: update.toolCallId, status: update.status, sessionId, provider, kind: 'tool_use' }),
+        createNormalizedMessage({
+          ...common,
+          kind: 'tool_result',
+          content: outputContent,
+          isError: update.status === 'failed',
+          toolUseResult: output,
+        }),
+      ];
     }
     case 'usage_update': {
       const usage = record(update.usage);
