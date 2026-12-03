@@ -200,6 +200,50 @@ test('reasoning effort is persisted and returned with the active session model',
   });
 });
 
+test('Antigravity model routes expose models and persist the session selection', async () => {
+  await withProviderServer(async (baseUrl, workspacePath) => {
+    sessionsDb.createAppSession('antigravity-model-session', 'antigravity', workspacePath);
+
+    const modelsResponse = await fetch(`${baseUrl}/api/providers/antigravity/models`);
+    const modelsPayload = await modelsResponse.json() as {
+      data: { provider: string; models: { OPTIONS: Array<{ value: string }> } };
+    };
+    assert.equal(modelsResponse.status, 200);
+    assert.equal(modelsPayload.data.provider, 'antigravity');
+    assert.ok(modelsPayload.data.models.OPTIONS.length > 0);
+
+    const modelResponse = await fetch(
+      `${baseUrl}/api/providers/antigravity/sessions/antigravity-model-session/active-model`,
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ model: 'gemini-4-hydrogen-high' }),
+      },
+    );
+    const effortResponse = await fetch(
+      `${baseUrl}/api/providers/antigravity/sessions/antigravity-model-session/active-effort`,
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ effort: 'high' }),
+      },
+    );
+    assert.equal(modelResponse.status, 200);
+    assert.equal(effortResponse.status, 200);
+
+    const activeResponse = await fetch(
+      `${baseUrl}/api/providers/antigravity/sessions/antigravity-model-session/active-model`,
+    );
+    const activePayload = await activeResponse.json() as {
+      data: { provider: string; model: string; effort: string };
+    };
+    assert.equal(activeResponse.status, 200);
+    assert.equal(activePayload.data.provider, 'antigravity');
+    assert.equal(activePayload.data.model, 'gemini-4-hydrogen-high');
+    assert.equal(activePayload.data.effort, 'high');
+  });
+});
+
 test('permission mode is persisted per session and seeds the project selection', async () => {
   await withProviderServer(async (baseUrl, workspacePath) => {
     sessionsDb.createAppSession('mode-session', 'codex', workspacePath);
