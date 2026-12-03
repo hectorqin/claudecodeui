@@ -564,7 +564,9 @@
       "noActivity_one": "No activity in the last {{count}} day.",
       "noActivity_other": "No activity in the last {{count}} days.",
       "statsUnavailable": "Could not read local transcripts.",
-      "statsNote": "Counted from the session transcripts on this server, including sessions not started from CloudCLI."
+      "statsNote": "Counted from the session transcripts on this server, including sessions not started from CloudCLI.",
+      "credits": "AI credits remaining",
+      "statsNoteCloudcliOnly": "Counted from the Antigravity sessions run through CloudCLI on this server; agy sessions started elsewhere are not included."
     }
   },
   "permissions": {

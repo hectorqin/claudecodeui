@@ -2105,6 +2105,8 @@ export type ProviderUsageLimits = {
   message: string | null;
   /** When the limits were read from the provider (they are cached briefly). */
   fetchedAt: string | null;
+  /** Prepaid credit balance that can be spent past the windows (Antigravity's AI credits); absent when the provider has none. */
+  credits?: number | null;
 };
 
 /** Token counts summed over model requests. `inputTokens` excludes cached input. */
