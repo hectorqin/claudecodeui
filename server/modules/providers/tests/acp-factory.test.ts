@@ -13,10 +13,12 @@ import {
   type AcpAccount,
   type AcpAccountProbe,
 } from '@/modules/providers/acp/acp-account.js';
-import { resolveCliBinary } from '@/modules/providers/acp/acp-binary.js';
+import { assertCliVersion, resolveCliBinary } from '@/modules/providers/acp/acp-binary.js';
 import { createAcpModelCache } from '@/modules/providers/acp/acp-model-cache.js';
 import { AcpProvider, type AcpProviderDefinition } from '@/modules/providers/acp/acp-provider.js';
 import type { AcpProviderPreset } from '@/modules/providers/acp/acp-runtime.js';
+import { antigravityPreset } from '@/modules/providers/list/antigravity/antigravity-preset.js';
+import type { IProviderMcp } from '@/shared/interfaces.js';
 
 const patchHomeDir = (nextHomeDir: string) => {
   const original = os.homedir;
@@ -305,6 +307,51 @@ test('deleteSession runs after the agent exits, gets the binary, and its failure
 });
 
 // ---------------------------------------------------------------------------
+// assertCliVersion and the agy preset's availability check
+// ---------------------------------------------------------------------------
+
+test('assertCliVersion uses one label for both errors when given a string', { skip: process.platform === 'win32' }, async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'acp-factory-version-'));
+  try {
+    assert.throws(
+      () => assertCliVersion(path.join(dir, 'missing'), 'Fake CLI', '1.0.0'),
+      { message: 'Fake CLI is not installed or did not report a version' },
+    );
+    const old = await writeVersionScript(dir, '0.9.0');
+    assert.throws(() => assertCliVersion(old, 'Fake CLI', '1.0.0'), { message: 'Fake CLI 1.0.0 or newer is required (found 0.9.0)' });
+    assert.doesNotThrow(() => assertCliVersion(old, 'Fake CLI'));
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('agy assertAvailable keeps its exact missing and too-old messages', { skip: process.platform === 'win32' }, async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'acp-factory-agy-'));
+  const saved = { ANTIGRAVITY_BINARY_PATH: process.env.ANTIGRAVITY_BINARY_PATH, AGY_BINARY_PATH: process.env.AGY_BINARY_PATH };
+  try {
+    delete process.env.AGY_BINARY_PATH;
+    process.env.ANTIGRAVITY_BINARY_PATH = path.join(dir, 'missing-agy');
+    await assert.rejects(antigravityPreset.assertAvailable!(), {
+      message: 'Antigravity CLI (agy) is not installed or did not report a version',
+    });
+
+    process.env.ANTIGRAVITY_BINARY_PATH = await writeVersionScript(dir, '1.5.11');
+    await assert.rejects(antigravityPreset.assertAvailable!(), {
+      message: 'Antigravity CLI 1.5.12 or newer is required (found 1.5.11)',
+    });
+
+    process.env.ANTIGRAVITY_BINARY_PATH = await writeVersionScript(dir, '1.5.12');
+    await antigravityPreset.assertAvailable!();
+  } finally {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+// ---------------------------------------------------------------------------
 // AcpProvider assembled from a definition
 // ---------------------------------------------------------------------------
 
@@ -453,6 +500,26 @@ test('AcpProvider MCP reads and writes user stdio servers in the configured JSON
     restore();
     await fs.rm(home, { recursive: true, force: true });
   }
+});
+
+test('AcpProvider uses a definition MCP provider when one is given', async () => {
+  const created: string[] = [];
+  const custom: IProviderMcp = {
+    listServers: async () => ({ user: [], local: [], project: [] }),
+    listServersForScope: async () => [],
+    upsertServer: async () => {
+      throw new Error('custom');
+    },
+    removeServer: async (input) => ({ removed: false, provider: 'antigravity', name: input.name, scope: 'user' }),
+  };
+  const provider = new AcpProvider(fakeDefinition({
+    createMcp(id) {
+      created.push(id);
+      return custom;
+    },
+  }));
+  assert.equal(provider.mcp, custom);
+  assert.deepEqual(created, ['antigravity']);
 });
 
 test('AcpProvider skills come from the project and home directories in the definition', async () => {
