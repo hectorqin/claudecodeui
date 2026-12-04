@@ -1,9 +1,10 @@
 import { readFile } from 'node:fs/promises';
 
-import { acpTranscript, normalizeAcpUpdate } from '@/modules/providers/acp/acp-runtime.js';
 import type { IProviderSessions } from '@/shared/interfaces.js';
-import type { FetchHistoryOptions, FetchHistoryResult, NormalizedMessage } from '@/shared/types.js';
+import type { FetchHistoryOptions, FetchHistoryResult, LLMProvider, NormalizedMessage } from '@/shared/types.js';
 import { createNormalizedMessage, sliceTailPage } from '@/shared/utils.js';
+
+import { acpTranscript, normalizeAcpUpdate } from './acp-runtime.js';
 
 function normalizeStoredMessage(message: NormalizedMessage): NormalizedMessage {
   if (message.kind !== 'tool_result' || message.content !== undefined) return message;
@@ -17,7 +18,7 @@ function normalizeStoredMessage(message: NormalizedMessage): NormalizedMessage {
   };
 }
 
-function collapseStreamMessages(messages: NormalizedMessage[], sessionId: string): NormalizedMessage[] {
+function collapseStreamMessages(provider: LLMProvider, messages: NormalizedMessage[], sessionId: string): NormalizedMessage[] {
   const collapsed: NormalizedMessage[] = [];
   const toolUseIndexes = new Map<string, number>();
   let text = '';
@@ -26,7 +27,7 @@ function collapseStreamMessages(messages: NormalizedMessage[], sessionId: string
     if (!text) return;
     collapsed.push(createNormalizedMessage({
       kind: 'text', role: 'assistant', content: text, timestamp,
-      sessionId, provider: 'antigravity',
+      sessionId, provider,
     }));
     text = '';
     timestamp = undefined;
@@ -72,10 +73,21 @@ function collapseStreamMessages(messages: NormalizedMessage[], sessionId: string
   return collapsed;
 }
 
-export class AntigravitySessionsProvider implements IProviderSessions {
+/**
+ * History of an ACP session, read from the transcript CloudCLI writes while it
+ * runs. Agents' own conversation stores are private formats, so CloudCLI-owned
+ * transcripts are the source of truth.
+ */
+export class AcpSessionsProvider implements IProviderSessions {
+  private readonly provider: LLMProvider;
+
+  constructor(provider: LLMProvider) {
+    this.provider = provider;
+  }
+
   normalizeMessage(raw: unknown, sessionId: string | null): NormalizedMessage[] {
     if (raw && typeof raw === 'object' && 'sessionUpdate' in raw) {
-      return normalizeAcpUpdate('antigravity', sessionId ?? '', raw as Parameters<typeof normalizeAcpUpdate>[2]);
+      return normalizeAcpUpdate(this.provider, sessionId ?? '', raw as Parameters<typeof normalizeAcpUpdate>[2]);
     }
     return [];
   }
@@ -89,10 +101,9 @@ export class AntigravitySessionsProvider implements IProviderSessions {
         try { return [normalizeStoredMessage(JSON.parse(line) as NormalizedMessage)]; } catch { return []; }
       });
     } catch {
-      // agy's native conversation format is private and changes between releases.
-      // CloudCLI-owned transcripts remain the source of truth for indexed sessions.
+      // No transcript yet (or unreadable): the session has no history CloudCLI can show.
     }
-    messages = collapseStreamMessages(messages, sessionId);
+    messages = collapseStreamMessages(this.provider, messages, sessionId);
     const offset = Math.max(0, options.offset ?? 0);
     const limit = options.limit === undefined ? 100 : options.limit;
     const { page, hasMore } = sliceTailPage(messages, limit, offset);
