@@ -55,13 +55,20 @@ export function resolveCliBinary(spec: CliBinarySpec, dependencies: BinaryResolu
   return spec.name;
 }
 
+/**
+ * How the CLI is named in errors: one label for both, or separate ones when the
+ * "missing" error should name the executable but the version error should not.
+ */
+export type CliVersionLabel = string | { missing: string; version: string };
+
 /** Throws when the binary is missing or older than `minimumVersion`. */
-export function assertCliVersion(binary: string, label: string, minimumVersion?: string): void {
+export function assertCliVersion(binary: string, label: CliVersionLabel, minimumVersion?: string): void {
+  const labels = typeof label === 'string' ? { missing: label, version: label } : label;
   const probe = probeCliVersion(binary);
   if (!probe.installed || probe.exitCode !== 0 || !probe.version) {
-    throw new Error(`${label} is not installed or did not report a version`);
+    throw new Error(`${labels.missing} is not installed or did not report a version`);
   }
   if (minimumVersion && isNewerVersion(minimumVersion, probe.version)) {
-    throw new Error(`${label} ${minimumVersion} or newer is required (found ${probe.version})`);
+    throw new Error(`${labels.version} ${minimumVersion} or newer is required (found ${probe.version})`);
   }
 }

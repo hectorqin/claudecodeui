@@ -40,9 +40,14 @@ import { createAcpRuntime, type AcpProviderPreset } from './acp-runtime.js';
 import { AcpSessionsProvider } from './acp-sessions.provider.js';
 
 /**
- * Everything CloudCLI needs to run one ACP agent as a provider. A new ACP
- * harness is one definition plus its UI entries; see docs in the CoAgent repo
- * (docs/HARNESSES.md) for the checklist.
+ * Everything CloudCLI needs to run one ACP agent as a provider. Adding an ACP
+ * harness takes one definition (with its preset, account probe and model
+ * cache) and a subclass of AcpProvider, plus the places that list providers by
+ * name: the `LLMProvider` union (server/shared/types.ts and src/shared/types.ts),
+ * provider.registry.ts, a database migration widening the provider CHECK
+ * constraints (server/modules/database), the provider services that switch on
+ * the id (capabilities, CLI, usage), and the frontend's provider lists, logo,
+ * labels and i18n strings.
  */
 export type AcpProviderDefinition = {
   /** Runtime preset: command, args, permission and model/effort mapping. */
@@ -53,8 +58,13 @@ export type AcpProviderDefinition = {
   account: AcpAccountProbe;
   /** Shown as the auth method when signed in. */
   authMethod: string;
-  /** The agent's stdio `mcpServers` JSON config, relative to home. */
+  /**
+   * The agent's stdio `mcpServers` JSON config, relative to home. Used by the
+   * default MCP provider (user scope, stdio only, Gemini-style JSON).
+   */
   mcpConfig: string[];
+  /** Replaces the default MCP provider for agents with a different config layout. */
+  createMcp?(provider: LLMProvider): IProviderMcp;
   /** Skill roots: project-relative and home-relative directories. */
   skillDirs: { project: string[]; user: string[] };
 };
@@ -187,7 +197,7 @@ export class AcpProvider extends AbstractProvider {
     super(id);
     this.runtime = createAcpRuntime(definition.preset);
     this.models = new AcpProviderModels(definition.models);
-    this.mcp = new AcpJsonMcpProvider(id, definition.mcpConfig);
+    this.mcp = definition.createMcp?.(id) ?? new AcpJsonMcpProvider(id, definition.mcpConfig);
     this.auth = new AcpProviderAuth(definition);
     this.skills = new AcpSkillsProvider(id, definition.skillDirs);
     this.sessions = new AcpSessionsProvider(id);
