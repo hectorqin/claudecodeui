@@ -18,7 +18,7 @@ import {
   antigravityPreset,
   resolveAntigravityBinary,
 } from '@/modules/providers/list/antigravity/antigravity-preset.js';
-import { AntigravitySessionsProvider } from '@/modules/providers/list/antigravity/antigravity-sessions.provider.js';
+import { AcpSessionsProvider } from '@/modules/providers/acp/acp-sessions.provider.js';
 import type { NormalizedMessage, ProviderRuntimeContext, ProviderRuntimeWriter } from '@/shared/types.js';
 
 const FIXTURE = fileURLToPath(new URL('./fixtures/antigravity-acp.ndjson', import.meta.url));
@@ -165,7 +165,7 @@ test('ACP tool updates emit results at completion and only input-bearing live up
 });
 
 test('Antigravity history upgrades legacy tool results and preserves current tool results', async () => {
-  const result = await new AntigravitySessionsProvider().fetchHistory('app-session', {
+  const result = await new AcpSessionsProvider('antigravity').fetchHistory('app-session', {
     transcriptPath: HISTORY_FIXTURE,
   });
   const toolResults = result.messages.filter((message) => message.kind === 'tool_result');
