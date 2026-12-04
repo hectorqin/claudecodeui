@@ -1,53 +1,20 @@
-import { accessSync, constants } from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
-
+import {
+  assertCliVersion,
+  resolveCliBinary,
+  type BinaryResolutionDependencies,
+} from '@/modules/providers/acp/acp-binary.js';
 import type { AcpProviderPreset } from '@/modules/providers/acp/acp-runtime.js';
-import { isNewerVersion, probeCliVersion } from '@/shared/utils.js';
 
 import { antigravityModelCache } from './antigravity-model-cache.js';
 
 export const ANTIGRAVITY_MINIMUM_VERSION = '1.5.12';
 
-type BinaryResolutionDependencies = {
-  env?: NodeJS.ProcessEnv;
-  homeDirectory?: string;
-  isExecutable?: (filePath: string) => boolean;
-};
-
-export const resolveAntigravityBinary = (dependencies: BinaryResolutionDependencies = {}): string => {
-  const env = dependencies.env ?? process.env;
-  const configured = env.ANTIGRAVITY_BINARY_PATH?.trim() || env.AGY_BINARY_PATH?.trim();
-  if (configured) return configured;
-
-  const isExecutable = dependencies.isExecutable ?? ((filePath: string) => {
-    try {
-      accessSync(filePath, constants.X_OK);
-      return true;
-    } catch {
-      return false;
-    }
-  });
-  const extensions = process.platform === 'win32'
-    ? (env.PATHEXT ?? '.EXE;.CMD;.BAT;.COM').split(';')
-    : [''];
-  const pathHasAgy = (env.PATH ?? '').split(path.delimiter).some((directory) =>
-    directory && extensions.some((extension) => isExecutable(path.join(directory, `agy${extension.toLowerCase()}`))));
-  if (pathHasAgy) return 'agy';
-
-  const userBinary = path.join(dependencies.homeDirectory ?? os.homedir(), '.local', 'bin', 'agy');
-  return isExecutable(userBinary) ? userBinary : 'agy';
-};
-
-export function assertAntigravityVersion(): void {
-  const probe = probeCliVersion(resolveAntigravityBinary());
-  if (!probe.installed || probe.exitCode !== 0 || !probe.version) {
-    throw new Error('Antigravity CLI (agy) is not installed or did not report a version');
-  }
-  if (isNewerVersion(ANTIGRAVITY_MINIMUM_VERSION, probe.version)) {
-    throw new Error(`Antigravity CLI ${ANTIGRAVITY_MINIMUM_VERSION} or newer is required (found ${probe.version})`);
-  }
-}
+/** agy: env override → PATH → `~/.local/bin` (the official installer's target, missing from systemd's PATH). */
+export const resolveAntigravityBinary = (dependencies: BinaryResolutionDependencies = {}): string => resolveCliBinary({
+  name: 'agy',
+  envVars: ['ANTIGRAVITY_BINARY_PATH', 'AGY_BINARY_PATH'],
+  fallbackDirs: [['.local', 'bin']],
+}, dependencies);
 
 export const antigravityPreset: AcpProviderPreset = {
   provider: 'antigravity',
@@ -56,10 +23,11 @@ export const antigravityPreset: AcpProviderPreset = {
   minimumVersion: ANTIGRAVITY_MINIMUM_VERSION,
   updateModels: antigravityModelCache.update,
   async assertAvailable() {
-    assertAntigravityVersion();
+    assertCliVersion(resolveAntigravityBinary(), 'Antigravity CLI (agy)', ANTIGRAVITY_MINIMUM_VERSION);
     // OAuth presence is reported by the auth endpoint, but absence must not
     // prevent API-key/agent-platform auth methods negotiated by initialize.
   },
+  // agy has no yolo mode: bypass runs `default` and auto-allows every request.
   mapPermissionMode(mode) {
     if (mode === 'acceptEdits') return { modeId: 'accept-edits', autoApprove: false };
     if (mode === 'plan') return { modeId: 'plan', autoApprove: false };
