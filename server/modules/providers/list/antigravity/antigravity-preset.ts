@@ -23,7 +23,10 @@ export const antigravityPreset: AcpProviderPreset = {
   minimumVersion: ANTIGRAVITY_MINIMUM_VERSION,
   updateModels: antigravityModelCache.update,
   async assertAvailable() {
-    assertCliVersion(resolveAntigravityBinary(), 'Antigravity CLI (agy)', ANTIGRAVITY_MINIMUM_VERSION);
+    assertCliVersion(resolveAntigravityBinary(), {
+      missing: 'Antigravity CLI (agy)',
+      version: 'Antigravity CLI',
+    }, ANTIGRAVITY_MINIMUM_VERSION);
     // OAuth presence is reported by the auth endpoint, but absence must not
     // prevent API-key/agent-platform auth methods negotiated by initialize.
   },
