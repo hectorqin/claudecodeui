@@ -3,6 +3,7 @@ import path from 'node:path';
 
 import { AbstractProvider } from '@/modules/providers/shared/base/abstract.provider.js';
 import { McpProvider } from '@/modules/providers/shared/mcp/mcp.provider.js';
+import { CachedModelListing } from '@/modules/providers/shared/models/cached-model-listing.js';
 import { SkillsProvider } from '@/modules/providers/shared/skills/skills.provider.js';
 import type {
   IProviderAuth,
@@ -35,6 +36,7 @@ import {
 } from '@/shared/utils.js';
 
 import type { AcpAccountProbe } from './acp-account.js';
+import type { AcpModelEntry } from './acp-cli-models.js';
 import type { AcpModelCache } from './acp-model-cache.js';
 import { createAcpRuntime, type AcpProviderPreset } from './acp-runtime.js';
 import { AcpSessionsProvider } from './acp-sessions.provider.js';
@@ -55,6 +57,12 @@ export type AcpProviderDefinition = {
   /** Human name of the CLI, used in status and error messages, e.g. "Antigravity CLI". */
   label: string;
   models: AcpModelCache;
+  /**
+   * Lists the account's models without opening a session (e.g. `agy models`).
+   * When set, the picker shows these on a fresh start instead of waiting for
+   * the first `session/new` to report them. An empty result keeps the cache.
+   */
+  listModels?(): Promise<AcpModelEntry[]>;
   account: AcpAccountProbe;
   /** Shown as the auth method when signed in. */
   authMethod: string;
@@ -103,14 +111,21 @@ class AcpProviderAuth implements IProviderAuth {
   }
 }
 
-class AcpProviderModels implements IProviderModels {
+/**
+ * Serves the model cache. With a `listModels` lister, listings go through
+ * CachedModelListing into the same cache `session/new` keeps updating.
+ */
+export class AcpProviderModels implements IProviderModels {
   private readonly cache: AcpModelCache;
+  private readonly listing?: CachedModelListing<AcpModelEntry>;
 
-  constructor(cache: AcpModelCache) {
+  constructor(cache: AcpModelCache, list?: () => Promise<AcpModelEntry[]>, now: () => number = Date.now) {
     this.cache = cache;
+    this.listing = list ? new CachedModelListing(list, now, (listed) => cache.update(listed)) : undefined;
   }
 
   async getSupportedModels(): Promise<ProviderModelsDefinition> {
+    await this.listing?.read();
     return this.cache.get();
   }
 
@@ -196,7 +211,7 @@ export class AcpProvider extends AbstractProvider {
     const id = definition.preset.provider;
     super(id);
     this.runtime = createAcpRuntime(definition.preset);
-    this.models = new AcpProviderModels(definition.models);
+    this.models = new AcpProviderModels(definition.models, definition.listModels?.bind(definition));
     this.mcp = definition.createMcp?.(id) ?? new AcpJsonMcpProvider(id, definition.mcpConfig);
     this.auth = new AcpProviderAuth(definition);
     this.skills = new AcpSkillsProvider(id, definition.skillDirs);

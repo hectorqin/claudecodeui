@@ -1,6 +1,11 @@
 import { readFile } from 'node:fs/promises';
+import os from 'node:os';
+
+import { query, type ModelInfo, type SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
 
 import { sessionsDb } from '@/modules/database/index.js';
+import { CachedModelListing } from '@/modules/providers/shared/models/cached-model-listing.js';
+import { resolveClaudeCodeExecutablePath } from '@/shared/claude-cli-path.js';
 import type { IProviderModels } from '@/shared/interfaces.js';
 import type {
   ProviderCurrentActiveModel,
@@ -400,20 +405,82 @@ const readClaudeSessionModelFromJsonl = async (
   return null;
 };
 
+/** How long the SDK's model query may take before the curated catalog stands in. */
+const CLAUDE_MODELS_TIMEOUT_MS = 20_000;
+
+/**
+ * Asks Claude Code which models this account and deployment offer, without a
+ * prompt (no model call) and with `persistSession: false`, so no session file
+ * is written. Any failure or timeout yields [], so the curated catalog stands in.
+ */
+const readInstalledClaudeModels = async (): Promise<ModelInfo[]> => {
+  const executable = resolveClaudeCodeExecutablePath(process.env.CLAUDE_CLI_PATH);
+  // The query only needs its control channel: the prompt stream never yields a message.
+  const idle: AsyncIterable<SDKUserMessage> = { [Symbol.asyncIterator]: () => ({ next: () => new Promise(() => {}) }) };
+  const instance = query({
+    prompt: idle,
+    options: {
+      cwd: os.homedir(),
+      persistSession: false,
+      env: { CLAUDE_CODE_ENTRYPOINT: 'claudecodeui', ...process.env },
+      ...(executable ? { pathToClaudeCodeExecutable: executable } : {}),
+    },
+  });
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([
+      instance.supportedModels(),
+      new Promise<ModelInfo[]>((resolve) => { timer = setTimeout(() => resolve([]), CLAUDE_MODELS_TIMEOUT_MS); }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+    instance.close();
+  }
+};
+
+/**
+ * Adds the models Claude Code reports that the curated catalog does not know
+ * (a new release, a deployment-specific id) after the curated entries, which
+ * keep their hand-written labels, effort defaults and ultracode options.
+ */
+export function mergeClaudeModelCatalog(reported: ModelInfo[]): ProviderModelsDefinition {
+  const known = new Set(CLAUDE_PREDEFINED_MODELS.OPTIONS.map((option) => option.value));
+  const extra: ProviderModelOption[] = [];
+  for (const model of reported) {
+    const value = typeof model.value === 'string' ? model.value.trim() : '';
+    if (!value || /\s/.test(value) || known.has(value)) continue;
+    known.add(value);
+    const levels = model.supportsEffort ? (model.supportedEffortLevels ?? []) : [];
+    extra.push({
+      value,
+      label: model.displayName || value,
+      ...(model.description ? { description: model.description } : {}),
+      ...(levels.length > 0 ? {
+        effort: {
+          ...(levels.includes('high') ? { default: 'high' } : {}),
+          values: levels.map((level) => ({ value: level })),
+        },
+      } : {}),
+    });
+  }
+  return extra.length === 0
+    ? CLAUDE_PREDEFINED_MODELS
+    : { ...CLAUDE_PREDEFINED_MODELS, OPTIONS: [...CLAUDE_PREDEFINED_MODELS.OPTIONS, ...extra] };
+}
+
 export class ClaudeProviderModels implements IProviderModels {
+  private readonly listing: CachedModelListing<ModelInfo>;
+
+  constructor(
+    readModels: () => Promise<ModelInfo[]> = readInstalledClaudeModels,
+    now: () => number = Date.now,
+  ) {
+    this.listing = new CachedModelListing(readModels, now);
+  }
+
   async getSupportedModels(): Promise<ProviderModelsDefinition> {
-    // claude creates a new jsonl file as a separate session for this request.
-    // As a result, it lists the workspace where this is invoked when it shouldn't.
-    //
-    // Disabled for now:
-    // const queryInstance = query({
-    //   prompt: 'Get supported models',
-    //   options: buildClaudeQueryOptions(),
-    // });
-    // const supportedModels = await queryInstance.supportedModels();
-    // queryInstance.close();
-    // return buildClaudeModelsDefinition(supportedModels);
-    return CLAUDE_PREDEFINED_MODELS;
+    const reported = await this.listing.read();
+    return reported ? mergeClaudeModelCatalog(reported) : CLAUDE_PREDEFINED_MODELS;
   }
 
   async getCurrentActiveModel(sessionId?: string): Promise<ProviderCurrentActiveModel> {
