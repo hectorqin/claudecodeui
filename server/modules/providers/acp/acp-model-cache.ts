@@ -6,8 +6,9 @@ export type AcpModelCache = {
 };
 
 /**
- * ACP agents report their models only from `session/new`, so each ACP provider
- * keeps the last list it saw, starting from a built-in default.
+ * ACP agents report their models from `session/new` (some also from a listing
+ * command, see AcpProviderDefinition.listModels), so each ACP provider keeps
+ * the last list it saw, starting from a built-in default.
  */
 export function createAcpModelCache(initial: ProviderModelsDefinition): AcpModelCache {
   let models = initial;
@@ -15,9 +16,12 @@ export function createAcpModelCache(initial: ProviderModelsDefinition): AcpModel
     get: () => models,
     update(values, selected) {
       if (values.length === 0) return;
+      // A listing command does not name the agent's current model: without a
+      // selection the current default stays while it is still offered.
+      const preferred = selected ?? models.DEFAULT;
       models = {
         OPTIONS: values,
-        DEFAULT: selected && values.some((entry) => entry.value === selected) ? selected : values[0]!.value,
+        DEFAULT: preferred && values.some((entry) => entry.value === preferred) ? preferred : values[0]!.value,
       };
     },
   };
