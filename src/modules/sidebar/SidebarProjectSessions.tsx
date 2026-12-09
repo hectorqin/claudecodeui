@@ -68,6 +68,74 @@ function SessionListSkeleton() {
   );
 }
 
+type ChildSessionCountBadgeProps = {
+  sessionLabel: string;
+  /** Child sessions anywhere below the row, not only its direct children. */
+  childSessionCount: number;
+  /** One of those children has a turn in flight or background work running. */
+  hasRunningChild: boolean;
+  isCollapsed: boolean;
+  isCompact: boolean;
+  onToggle: () => void;
+  t: TFunction;
+};
+
+/**
+ * How many child sessions a row started, doubling as its expand/collapse
+ * toggle. While the branch is collapsed and one of them is still working, it
+ * pulses so hidden work is not forgotten.
+ */
+function ChildSessionCountBadge({
+  sessionLabel,
+  childSessionCount,
+  hasRunningChild,
+  isCollapsed,
+  isCompact,
+  onToggle,
+  t,
+}: ChildSessionCountBadgeProps) {
+  const showRunning = isCollapsed && hasRunningChild;
+  const toggleLabel = isCollapsed
+    ? t('sessions.showChildSessions', {
+      count: childSessionCount,
+      session: sessionLabel,
+      defaultValue: 'Show {{count}} child sessions of {{session}}',
+    })
+    : t('sessions.hideChildSessions', {
+      count: childSessionCount,
+      session: sessionLabel,
+      defaultValue: 'Hide {{count}} child sessions of {{session}}',
+    });
+  const runningLabel = t('sessions.collapsedChildrenRunning', { defaultValue: 'A hidden child session is still running' });
+
+  return (
+    <button
+      type="button"
+      data-child-count={childSessionCount}
+      data-collapsed-running-children={showRunning ? '' : undefined}
+      aria-expanded={!isCollapsed}
+      aria-label={showRunning ? `${toggleLabel} (${runningLabel})` : toggleLabel}
+      title={showRunning ? `${toggleLabel}\n${runningLabel}` : toggleLabel}
+      className={cn(
+        'ml-1 flex h-5 min-w-5 flex-shrink-0 items-center justify-center gap-1 self-center rounded-full px-1.5 text-[10px] font-medium tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+        isCompact && 'mr-3',
+        isCollapsed
+          ? 'bg-primary/10 text-primary hover:bg-primary/20'
+          : 'bg-muted text-muted-foreground hover:bg-accent hover:text-foreground',
+      )}
+      onClick={onToggle}
+    >
+      {showRunning && (
+        <span aria-hidden="true" className="relative flex h-1.5 w-1.5">
+          <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-primary opacity-75" />
+          <span className="relative inline-flex h-1.5 w-1.5 rounded-full bg-primary" />
+        </span>
+      )}
+      {childSessionCount}
+    </button>
+  );
+}
+
 /** Rendered by SidebarProjectItem to show an expanded project's sessions, delegating each row to SidebarSessionItem. */
 export default function SidebarProjectSessions({
   project,
@@ -151,6 +219,29 @@ export default function SidebarProjectSessions({
     });
   }
 
+  // Per row: how many child sessions hang anywhere below it, and whether any of
+  // them still has work in progress, so a collapsed branch can say so.
+  const childStats = useMemo(() => {
+    const stats = new Map<string, { childSessionCount: number; hasRunningChild: boolean }>();
+    // Rows are emitted parents first, so walking backwards finishes every
+    // subtree before its total is added to the parent.
+    for (let index = treeRows.length - 1; index >= 0; index -= 1) {
+      const { session, parentId, isChildSession } = treeRows[index];
+      if (!parentId) continue;
+      const own = stats.get(session.id);
+      const isRunning = activeSessions.has(session.id) || backgroundSessionIds.has(session.id);
+      const parent = stats.get(parentId) ?? { childSessionCount: 0, hasRunningChild: false };
+      parent.childSessionCount += (own?.childSessionCount ?? 0) + (isChildSession ? 1 : 0);
+      parent.hasRunningChild ||= Boolean(own?.hasRunningChild) || (isChildSession && isRunning);
+      stats.set(parentId, parent);
+    }
+    // Fork-only branches keep just their chevron.
+    for (const [sessionId, { childSessionCount }] of stats) {
+      if (childSessionCount === 0) stats.delete(sessionId);
+    }
+    return stats;
+  }, [treeRows, activeSessions, backgroundSessionIds]);
+
   const visibleRows = useMemo(() => {
     let hiddenBelowDepth = Infinity;
     const visible: (typeof treeRows[number] & { continuationDepths: number[] })[] = [];
@@ -173,6 +264,13 @@ export default function SidebarProjectSessions({
   if (!isExpanded) {
     return null;
   }
+
+  const toggleFork = (sessionId: string) => setForkTreeState((previous) => {
+    const next = new Set(previous.collapsedForks);
+    if (next.has(sessionId)) next.delete(sessionId);
+    else next.add(sessionId);
+    return { ...previous, collapsedForks: next };
+  });
 
   const hasSessions = treeRows.length > 0;
   const isSelecting = selectedSessionIds !== null;
@@ -350,18 +448,13 @@ export default function SidebarProjectSessions({
                       aria-label={collapsedForks.has(session.id)
                         ? t('sessions.expandForks', { session: session.summary || session.name || t('projects.newSession') })
                         : t('sessions.collapseForks', { session: session.summary || session.name || t('projects.newSession') })}
-                      onClick={() => setForkTreeState((previous) => {
-                        const next = new Set(previous.collapsedForks);
-                        if (next.has(session.id)) next.delete(session.id);
-                        else next.add(session.id);
-                        return { ...previous, collapsedForks: next };
-                      })}
+                      onClick={() => toggleFork(session.id)}
                     >
                       <ChevronRight className={cn('h-3 w-3 transition-transform', !collapsedForks.has(session.id) && 'rotate-90')} strokeWidth={2.5} aria-hidden="true" />
                     </button>
                   )}
                 </div>
-                <div className={cn('min-w-0 flex-1', isCompact && 'mr-3')}>
+                <div className={cn('min-w-0 flex-1', isCompact && !childStats.has(session.id) && 'mr-3')}>
                   {isChildSession ? (
                     <SidebarChildSessionItem
                       session={session}
@@ -370,6 +463,7 @@ export default function SidebarProjectSessions({
                       hasBackgroundWork={backgroundSessionIds.has(session.id)}
                       currentTime={currentTime}
                       onSessionSelect={onSessionSelect}
+                      onArchiveSession={onArchiveSession}
                       t={t}
                     />
                   ) : (
@@ -399,6 +493,16 @@ export default function SidebarProjectSessions({
                     />
                   )}
                 </div>
+                {childStats.has(session.id) && (
+                  <ChildSessionCountBadge
+                    {...childStats.get(session.id)!}
+                    sessionLabel={session.summary || session.name || t('projects.newSession')}
+                    isCollapsed={collapsedForks.has(session.id)}
+                    isCompact={isCompact}
+                    onToggle={() => toggleFork(session.id)}
+                    t={t}
+                  />
+                )}
               </div>
             ))}
           </div>

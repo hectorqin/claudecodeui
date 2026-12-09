@@ -46,7 +46,14 @@
     "deleteSelected_one": "Delete {{count}} session",
     "deleteSelected_other": "Delete {{count}} sessions",
     "expandForks": "Expand forks of {{session}}",
-    "collapseForks": "Collapse forks of {{session}}"
+    "collapseForks": "Collapse forks of {{session}}",
+    "showChildSessions_one": "Show {{count}} child session of {{session}}",
+    "showChildSessions_other": "Show {{count}} child sessions of {{session}}",
+    "hideChildSessions_one": "Hide {{count}} child session of {{session}}",
+    "hideChildSessions_other": "Hide {{count}} child sessions of {{session}}",
+    "collapsedChildrenRunning": "A hidden child session is still running",
+    "archiveChildSession": "Archive child session {{session}}",
+    "childSessionFinished": "Finished · last active {{age}}"
   },
   "tooltips": {
     "viewEnvironments": "View Environments",
