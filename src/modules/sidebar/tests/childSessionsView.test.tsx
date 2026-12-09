@@ -134,3 +134,92 @@ test('a child whose turn ended but whose background work still runs shows the ba
   assert.equal(within(link as HTMLElement).getByRole('status').getAttribute('aria-label'), 'tooltips.backgroundWorkIndicator');
   assert.ok(!link.textContent?.includes('20m'), 'the age is replaced by the indicator');
 });
+
+test('a parent shows how many child sessions it started, and the count toggles the branch', () => {
+  compact.value = false;
+  const { container } = render(<SidebarProjectSessions {...props({ activeSessions: new Set() })} />);
+  const badges = container.querySelectorAll('[data-child-count]');
+  assert.equal(badges.length, 1, 'only the row with child sessions gets a count');
+  const badge = container.querySelector('[data-session-id="lead"] [data-child-count]') as HTMLElement;
+  assert.equal(badge.getAttribute('data-child-count'), '2');
+  assert.equal(badge.textContent, '2');
+  assert.equal(badge.getAttribute('aria-expanded'), 'true');
+  assert.equal(badge.getAttribute('aria-label'), 'sessions.hideChildSessions Use coagent to delegate');
+
+  fireEvent.click(badge);
+  assert.deepEqual(rowIds(container), ['lead', 'other']);
+  const collapsed = container.querySelector('[data-session-id="lead"] [data-child-count]')!;
+  assert.equal(collapsed.getAttribute('aria-expanded'), 'false');
+  assert.equal(collapsed.getAttribute('aria-label'), 'sessions.showChildSessions Use coagent to delegate');
+  // The chevron stays in step with the count.
+  assert.ok(screen.getByRole('button', { name: 'sessions.expandForks Use coagent to delegate' }));
+
+  fireEvent.click(collapsed);
+  assert.deepEqual(rowIds(container), ['lead', 'coder', 'reviewer', 'other']);
+});
+
+test('the count includes child sessions nested under other children', () => {
+  compact.value = false;
+  const nested: SessionWithProvider = {
+    ...lead,
+    childSessions: [{ ...lead.childSessions![0], childSessions: [{
+      id: 'grandchild', provider: 'claude', summary: 'grandchild', lastActivity: '2026-11-27T23:45:00Z',
+      projectId: 'acme', projectPath: '/workspace/acme-app', parentSessionId: 'coder',
+    }] }, lead.childSessions![1]],
+  };
+  const { container } = render(<SidebarProjectSessions {...props({ sessions: [nested, other], activeSessions: new Set() })} />);
+  assert.equal(container.querySelector('[data-session-id="lead"] [data-child-count]')!.getAttribute('data-child-count'), '3');
+  assert.equal(container.querySelector('[data-session-id="coder"] [data-child-count]')!.getAttribute('data-child-count'), '1');
+});
+
+test.each([
+  ['a running child', { activeSessions: new Set(['coder']) }],
+  ['a child with background work', { activeSessions: new Set(['reviewer']), backgroundSessionIds: new Set(['reviewer']) }],
+])('a collapsed branch with %s keeps signalling that work is running', (_label, overrides) => {
+  compact.value = false;
+  const { container } = render(<SidebarProjectSessions {...props(overrides)} />);
+  const badge = () => container.querySelector('[data-session-id="lead"] [data-child-count]')!;
+  assert.equal(badge().getAttribute('data-collapsed-running-children'), null, 'visible children show their own state');
+  fireEvent.click(badge());
+  assert.equal(badge().getAttribute('data-collapsed-running-children'), '');
+  assert.match(badge().getAttribute('aria-label') ?? '', /sessions\.collapsedChildrenRunning/);
+});
+
+test('a collapsed branch whose children are all idle shows no running signal', () => {
+  compact.value = false;
+  const { container } = render(<SidebarProjectSessions {...props({ activeSessions: new Set(['lead']) })} />);
+  const badge = () => container.querySelector('[data-session-id="lead"] [data-child-count]')!;
+  fireEvent.click(badge());
+  assert.equal(badge().getAttribute('aria-expanded'), 'false');
+  assert.equal(badge().getAttribute('data-collapsed-running-children'), null, 'the parent itself running does not count');
+});
+
+test.each([false, true])('an idle child can be archived from its row without opening it in compact=%s', (isCompact) => {
+  compact.value = isCompact;
+  const select = vi.fn();
+  const archive = vi.fn();
+  const { container } = render(<SidebarProjectSessions {...props({ onSessionSelect: select, onArchiveSession: archive })} />);
+  const row = (id: string) => container.querySelector(`[data-session-id="${id}"]`)!;
+  const archiveButton = row('reviewer').querySelector('[data-child-session-archive]') as HTMLElement;
+  assert.ok(archiveButton, 'a finished child offers archive');
+  assert.equal(archiveButton.tagName, 'BUTTON');
+  assert.equal(archiveButton.closest('a'), null, 'the button is not nested in the link');
+  assert.equal(archiveButton.getAttribute('aria-label'), 'sessions.archiveChildSession reviewer-c38d53');
+  assert.equal(archiveButton.getAttribute('title'), 'sessions.archiveChildSession reviewer-c38d53');
+
+  fireEvent.click(archiveButton);
+  assert.deepEqual(archive.mock.calls, [['reviewer']]);
+  assert.equal(select.mock.calls.length, 0, 'archiving does not open the child');
+});
+
+test('running and background children cannot be archived from the tree', () => {
+  compact.value = false;
+  const { container } = render(<SidebarProjectSessions {...props({
+    activeSessions: new Set(['coder', 'reviewer']), backgroundSessionIds: new Set(['reviewer']), onArchiveSession: vi.fn(),
+  })} />);
+  for (const id of ['coder', 'reviewer']) {
+    const row = container.querySelector(`[data-session-id="${id}"]`)!;
+    assert.equal(row.querySelector('[data-child-session-id]')!.getAttribute('data-child-session-state'), 'running');
+    assert.equal(row.querySelector('[data-child-session-archive]'), null, `${id} is still working`);
+  }
+});

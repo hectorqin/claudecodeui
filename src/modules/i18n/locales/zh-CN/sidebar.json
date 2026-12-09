@@ -46,7 +46,12 @@
     "deleteSelected_one": "删除 {{count}} 个会话",
     "deleteSelected_other": "删除 {{count}} 个会话",
     "expandForks": "展开 {{session}} 的分支",
-    "collapseForks": "折叠 {{session}} 的分支"
+    "collapseForks": "折叠 {{session}} 的分支",
+    "showChildSessions_other": "显示 {{session}} 的 {{count}} 个子会话",
+    "hideChildSessions_other": "隐藏 {{session}} 的 {{count}} 个子会话",
+    "collapsedChildrenRunning": "折叠的子会话中仍有任务在运行",
+    "archiveChildSession": "归档子会话 {{session}}",
+    "childSessionFinished": "已完成 · 最后活动 {{age}}"
   },
   "tooltips": {
     "viewEnvironments": "查看环境",
