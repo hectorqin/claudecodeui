@@ -265,6 +265,10 @@ function ChatInterface({
     resetCommandMenuState,
     handleCommandSelect,
     handleToggleCommandMenu,
+    pluginCompletionItems,
+    selectedPluginCompletionIndex,
+    showPluginCompletions,
+    selectPluginCompletion,
     showFileDropdown,
     filteredFiles,
     selectedFileIndex,
@@ -335,6 +339,7 @@ function ChatInterface({
     setPendingPermissionRequests,
     resolvePermissionModeForProvider,
     supportsSideQuestions,
+    providerModelCatalog,
     routeSessionId,
   });
 
@@ -646,6 +651,10 @@ function ChatInterface({
           onCloseCommandMenu={resetCommandMenuState}
           isCommandMenuOpen={showCommandMenu}
           frequentCommands={commandQuery ? [] : frequentCommands}
+          pluginCompletionItems={pluginCompletionItems}
+          selectedPluginCompletionIndex={selectedPluginCompletionIndex}
+          showPluginCompletions={showPluginCompletions}
+          onSelectPluginCompletion={selectPluginCompletion}
           getRootProps={getRootProps as (...args: unknown[]) => Record<string, unknown>}
           getInputProps={getInputProps as (...args: unknown[]) => Record<string, unknown>}
           openAttachmentPicker={openAttachmentPicker}
